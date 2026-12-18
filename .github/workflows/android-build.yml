@@ -1,0 +1,160 @@
+
+name: hakuX Android APK Builder
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build hakuX ARM64 APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout hakuX
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build components
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+
+          sdkmanager --install \
+            "platforms;android-36" \
+            "build-tools;36.1.0" \
+            "ndk;29.0.14206865"
+
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build
+
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+
+      - name: Initialize FEX and its submodules
+        run: |
+          git submodule update --init external/fex
+
+          git -C external/fex submodule update --init \
+            External/fmt \
+            External/range-v3 \
+            External/rpmalloc \
+            External/unordered_dense \
+            External/xxhash \
+            Source/Common/cpp-optparse
+
+      - name: Fetch pinned native dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          DEPS="$RUNNER_TEMP/native-deps"
+          mkdir -p "$DEPS"
+
+          fetch_dep() {
+            local path="$1"
+            local url="$2"
+            local revision="$3"
+            local dest="$DEPS/$path"
+
+            mkdir -p "$(dirname "$dest")"
+            git init -q "$dest"
+            git -C "$dest" remote add origin "$url"
+            git -C "$dest" fetch --depth 1 origin "$revision"
+            git -C "$dest" checkout --detach FETCH_HEAD
+          }
+
+          fetch_dep libslirp \
+            https://github.com/qemu/libslirp.git \
+            26be815b86e8d49add8c9a8b320239b9594ff03d
+
+          fetch_dep volk \
+            https://github.com/zeux/volk.git \
+            0b17a763ba5643e32da1b2152f8140461b3b7345
+
+          fetch_dep glslang \
+            https://github.com/KhronosGroup/glslang.git \
+            b5782e52ee2f7b3e40bb9c80d15b47016e008bc9
+
+          fetch_dep spirv_reflect \
+            https://github.com/KhronosGroup/SPIRV-Reflect.git \
+            ef913b3ab3da1becca3cf46b15a10667c67bebe5
+
+          fetch_dep vma \
+            https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git \
+            1d8f600fd424278486eade7ed3e877c99f0846b1
+
+          fetch_dep SDL3 \
+            https://github.com/libsdl-org/SDL.git \
+            829a65d769d935c4852f8159e964312c0957260a
+
+          fetch_dep root/subprojects/nv2a_vsh_cpu \
+            https://github.com/abaire/nv2a_vsh_cpu.git \
+            561fe80da57a881f89000256b459440c0178a7ce
+
+          fetch_dep adrenotools \
+            https://github.com/bylaws/libadrenotools.git \
+            8fae8ce254dfc1344527e05301e43f37dea2df80
+
+          git -C "$DEPS/adrenotools" submodule update --init --recursive
+
+          git -C "$DEPS/adrenotools" apply \
+            "$GITHUB_WORKSPACE/tools/native/adrenotools-kgsl-context-priority.patch"
+
+          echo "NC_DEPS=$DEPS" >> "$GITHUB_ENV"
+
+      - name: Configure native ARM64 core
+        run: |
+          cmake -S native -B build/native/core -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-28 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DNC_DEPS="$NC_DEPS"
+
+      - name: Compile native core
+        run: |
+          cmake --build build/native/core \
+            --target hakuxcore \
+            --parallel 2
+
+      - name: Package native libraries
+        run: |
+          bash tools/native/app-libs.sh
+
+      - name: Build Android debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: hakuX-ARM64-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hakuX-build-diagnostics
+          path: |
+            build/native/core/CMakeCache.txt
+            build/native/core/CMakeFiles/CMakeError.log
+            android/app/build/reports/
+          if-no-files-found: ignore
+          retention-days: 7
