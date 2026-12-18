@@ -6,6 +6,11 @@
 cmake_minimum_required(VERSION 3.20)
 project(hakux_native C CXX)
 
+# This project and its dependencies use C++20 headers, not named C++ modules.
+# Prevent newer CMake versions from scanning Android cross-compiled sources
+# with host standard-library module metadata (e.g. GCC's std.cc/std.compat.cc).
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
