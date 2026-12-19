@@ -11,6 +11,7 @@
 #include "hw/xbox/hle/front/fe.h"
 #include "hw/xbox/hle/front/ring.h"
 #include "hw/xbox/hle/gpu/memory.h"
+#include "hw/xbox/hle/gpu/backend.h"
 #include "hw/xbox/hle/shader/vattr.h"
 #include "hw/xbox/hle/tex/xdk.h"
 
@@ -136,6 +137,12 @@ bool hle_gles_commands_init(void)
     g_upload_map = hle_memalign(64, HLE_GLES_UPLOAD_BYTES);
     hle_arena_init(&g_upload_alloc, HLE_GLES_UPLOAD_BYTES);
     g_hle_gpu_mem.guest_ram_zero_copy = false;
+    /* The HLE texture producer expands BC/DXT and A4R4G4B4 to ordinary
+     * A8R8G8B8 payloads when these capabilities are false. GLES handles the
+     * resulting RGBA/BGRA path; compressed and 4444 sampling are not enabled
+     * in this initial backend slice. */
+    g_hle_gpu_caps.texture_compression_bc = false;
+    g_hle_gpu_caps.texture_format_4444 = false;
     g_hle_gpu_mem.upload_alloc = &g_upload_alloc;
     g_hle_gpu_mem.upload_map = g_upload_map;
     g_hle_gpu_mem.readback_alloc = NULL;
