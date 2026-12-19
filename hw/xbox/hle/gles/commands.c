@@ -18,7 +18,7 @@
 #include "hw/xbox/hle/shader/ffhw.h"
 #include "hw/xbox/hle/tex/xdk.h"
 
-#include <GLES3/gl3.h>
+#include <GLES3/gl31.h>
 #include <android/log.h>
 #include <stdlib.h>
 
