@@ -20,6 +20,12 @@
 
 #define T (g_hvk.t)
 
+typedef struct HleTlFence {
+    uint64_t value;
+    VkFence fence;
+    struct HleTlFence *next;
+} HleTlFence;
+
 static struct {
     VkSemaphore sem;
     uint64_t submitted, completed, timeouts;
@@ -31,6 +37,8 @@ static struct {
     int64_t gap_hold_ns;                /* how long a gap leaves the GPU idle */
     uint32_t gaps;                      /* served since gaps_log */
     int64_t gaps_log;
+    HleMutex fence_lock;
+    HleTlFence *fence_head, *fence_tail;
 } g_tl;
 
 /* Landings in guest memory, each made once the GPU reaches its value and
@@ -245,8 +253,40 @@ static void wait_failed(VkResult r, const char *what, uint64_t value)
 static void *watch_thread(void *opaque)
 {
     uint64_t done = 0;
+    const struct timespec nap = { 0, 500 * 1000 };
     for (;;) {
         hle_event_reset(&g_tl.ev);
+        if (!g_hvk.caps.timeline_sem) {
+            hle_mutex_lock(&g_tl.fence_lock);
+            HleTlFence *e = g_tl.fence_head;
+            if (!e) {
+                hle_mutex_unlock(&g_tl.fence_lock);
+                hle_event_wait(&g_tl.ev);
+                continue;
+            }
+            VkResult fr = T.vkGetFenceStatus(g_hvk.dev, e->fence);
+            if (fr == VK_SUCCESS) {
+                g_tl.fence_head = e->next;
+                if (!g_tl.fence_head) g_tl.fence_tail = NULL;
+            }
+            hle_mutex_unlock(&g_tl.fence_lock);
+            if (fr == VK_NOT_READY) {
+                nanosleep(&nap, NULL);
+                continue;
+            }
+            if (fr != VK_SUCCESS) {
+                T.vkDestroyFence(g_hvk.dev, e->fence, NULL);
+                g_free(e);
+                wait_failed(fr, "vkGetFenceStatus (software timeline)", done + 1);
+                return NULL;
+            }
+            done = e->value;
+            T.vkDestroyFence(g_hvk.dev, e->fence, NULL);
+            g_free(e);
+            publish(done);
+            if (g_tl.on_complete) g_tl.on_complete(done);
+            continue;
+        }
         if (done >= hle_atomic_read(&g_tl.submitted)) {
             hle_event_wait(&g_tl.ev);
             continue;
@@ -283,6 +323,7 @@ static void *watch_thread(void *opaque)
  * the GPU work it waits for is milliseconds. */
 VkResult hle_tl_sem_wait(VkSemaphore sem, uint64_t value, uint64_t timeout_ns)
 {
+    if (!g_hvk.caps.timeline_sem) return VK_ERROR_FEATURE_NOT_PRESENT;
     if (likely(!hle_quirk(HLE_QUIRK_NO_SEM_WAIT))) {
         VkSemaphoreWaitInfo wi = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
                                    .semaphoreCount = 1, .pSemaphores = &sem,
@@ -309,13 +350,18 @@ VkResult hle_tl_sem_wait(VkSemaphore sem, uint64_t value, uint64_t timeout_ns)
 
 int hle_tl_init(void (*on_complete)(uint64_t))
 {
-    VkSemaphoreTypeCreateInfo ti = {
-        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-        .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0 };
-    VkSemaphoreCreateInfo si = {
-        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &ti };
-    if (T.vkCreateSemaphore(g_hvk.dev, &si, NULL, &g_tl.sem) != VK_SUCCESS) {
-        return -1;
+    if (g_hvk.caps.timeline_sem) {
+        VkSemaphoreTypeCreateInfo ti = {
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+            .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0 };
+        VkSemaphoreCreateInfo si = {
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &ti };
+        if (T.vkCreateSemaphore(g_hvk.dev, &si, NULL, &g_tl.sem) != VK_SUCCESS) {
+            return -1;
+        }
+    } else {
+        hle_mutex_init(&g_tl.fence_lock);
+        hle_log("hakuX-hle-back", "timeline: using ordered Vulkan fences (no native timeline semaphore)");
     }
     g_tl.on_complete = on_complete;
     g_tl.gap_hold_ns = 4000000;
@@ -337,8 +383,18 @@ VkSemaphore hle_tl_sem(void)
     return g_tl.sem;
 }
 
-void hle_tl_signaled(uint64_t value)
+void hle_tl_signaled(uint64_t value, VkFence fence)
 {
+    if (!g_hvk.caps.timeline_sem) {
+        HleTlFence *e = g_new0(HleTlFence, 1);
+        e->value = value;
+        e->fence = fence;
+        hle_mutex_lock(&g_tl.fence_lock);
+        if (g_tl.fence_tail) g_tl.fence_tail->next = e;
+        else g_tl.fence_head = e;
+        g_tl.fence_tail = e;
+        hle_mutex_unlock(&g_tl.fence_lock);
+    }
     if (hle_atomic_read(&g_tl.completed) >= hle_atomic_read(&g_tl.submitted)) {
         hle_atomic_set(&g_tl.busy_since, hle_now_ns());     /* idle up to here: a new busy span */
     }
@@ -351,7 +407,7 @@ void hle_tl_signaled(uint64_t value)
  * at priority 7, native/app/vkdriver.c) only runs when it does. */
 int64_t hle_tl_busy_ns(void)
 {
-    if (!g_tl.sem || hle_atomic_read(&g_tl.completed) >= hle_atomic_read(&g_tl.submitted)) {
+    if (hle_atomic_read(&g_tl.completed) >= hle_atomic_read(&g_tl.submitted)) {
         return 0;
     }
     return hle_now_ns() - hle_atomic_read(&g_tl.busy_since);
@@ -416,6 +472,14 @@ void hle_tl_wait(uint64_t value)
         return;
     }
     uint32_t pa = hle_hitch_enter(HLE_ACT_GPU);
+    if (!g_hvk.caps.timeline_sem) {
+        const struct timespec nap = { 0, 500 * 1000 };
+        while (hle_tl_completed() < value && !hle_vk_lost()) {
+            nanosleep(&nap, NULL);
+        }
+        hle_hitch_leave(pa);
+        return;
+    }
     while (hle_tl_completed() < value) {
         const VkResult r = hle_tl_sem_wait(g_tl.sem, value, 100 * 1000 * 1000ull);
         if (r != VK_SUCCESS && r != VK_TIMEOUT) {
