@@ -161,11 +161,12 @@ bool nc_gles_smoke_init(void)
     typedef struct SmokeVertex {
         float position[4];
         float diffuse[4];
+        float texcoord[2];
     } SmokeVertex;
     static const SmokeVertex triangle[3] = {
-        { { -0.85f, -0.75f, 0.0f, 1.0f }, { 1.0f, 0.15f, 0.10f, 1.0f } },
-        { {  0.85f, -0.75f, 0.0f, 1.0f }, { 0.10f, 1.0f, 0.20f, 1.0f } },
-        { {  0.00f,  0.85f, 0.0f, 1.0f }, { 0.15f, 0.35f, 1.0f, 1.0f } },
+        { { -0.85f, -0.75f, 0.0f, 1.0f }, { 1.0f, 0.15f, 0.10f, 1.0f }, { 0.0f, 0.0f } },
+        { {  0.85f, -0.75f, 0.0f, 1.0f }, { 0.10f, 1.0f, 0.20f, 1.0f }, { 1.0f, 0.0f } },
+        { {  0.00f,  0.85f, 0.0f, 1.0f }, { 0.15f, 0.35f, 1.0f, 1.0f }, { 0.5f, 1.0f } },
     };
     const uint32_t vertex_off = hle_arena_alloc(g_hle_gpu_mem.upload_alloc,
                                                  sizeof(triangle), 16, 0);
@@ -205,9 +206,49 @@ bool nc_gles_smoke_init(void)
     indexed->attr[2] = (4u << 4 | HLE_VAT_F) | (16u << 16);
     hle_fe_commit();
 
+    static const uint8_t texture_rgba[16] = {
+        255, 32, 32, 255, 32, 255, 64, 255,
+        32, 96, 255, 255, 255, 224, 32, 255,
+    };
+    const uint32_t texture_off = hle_arena_alloc(g_hle_gpu_mem.upload_alloc,
+                                                  sizeof(texture_rgba), 16, 0);
+    if (texture_off == HLE_ARENA_FULL) {
+        nc_log("hakuX-app", "GLES smoke: texture upload allocation failed");
+        return false;
+    }
+    memcpy(g_hle_gpu_mem.upload_map + texture_off, texture_rgba, sizeof(texture_rgba));
+    HleCmdTex *tex = hle_fe_begin(HLE_OP_TEX, sizeof(*tex));
+    tex->id = 2;
+    tex->xfmt = HLE_XFMT_A8B8G8R8;
+    tex->w = 2;
+    tex->h = 2;
+    tex->d = 1;
+    tex->levels = 1;
+    tex->faces = 1;
+    tex->arena_off = texture_off;
+    tex->arena_len = sizeof(texture_rgba);
+
+    HleCmdState *state = hle_fe_begin(HLE_OP_STATE, sizeof(*state));
+    state->tss[0][12] = 4; /* D3DTOP_MODULATE */
+    state->tss[0][16] = 4; /* alpha MODULATE */
+
+    HleCmdDraw *textured = hle_fe_begin(HLE_OP_DRAW, sizeof(*textured));
+    textured->prim = 3;
+    textured->count = 3;
+    textured->ib_off = UINT32_MAX;
+    textured->fvf = HLE_FVF_XYZRHW | HLE_FVF_DIFFUSE | (1u << HLE_FVF_TEXCOUNT_SHIFT);
+    textured->tex[0] = 2;
+    textured->nbind = 1;
+    textured->bind_off[0] = vertex_off;
+    textured->bind_stride[0] = sizeof(SmokeVertex);
+    textured->attr[0] = (4u << 4 | HLE_VAT_F);
+    textured->attr[2] = (4u << 4 | HLE_VAT_F) | (16u << 16);
+    textured->attr[4] = (2u << 4 | HLE_VAT_F) | (32u << 16);
+    hle_fe_commit();
+
     uint32_t processed = 0;
-    if (!hle_gles_commands_pump(&processed) || processed != 8) {
-        nc_log("hakuX-app", "GLES smoke: expected 8 HLE commands, processed %u", processed);
+    if (!hle_gles_commands_pump(&processed) || processed != 11) {
+        nc_log("hakuX-app", "GLES smoke: expected 11 HLE commands, processed %u", processed);
         return false;
     }
     g_texture = hle_gles_surface_texture(1);
@@ -231,7 +272,7 @@ bool nc_gles_smoke_init(void)
     }
 
     g_ready = true;
-    nc_log("hakuX-app", "GLES smoke: GLES 3.2, HLE ring, Xbox RGBA8 FBO, clears, float vertex input, array and indexed draws ready");
+    nc_log("hakuX-app", "GLES smoke: GLES 3.2, HLE ring, Xbox RGBA8 FBO, clears, array/indexed draws, RGBA texture upload and stage-0 sampling ready");
     return true;
 }
 

@@ -12,6 +12,7 @@
 #include "hw/xbox/hle/front/ring.h"
 #include "hw/xbox/hle/gpu/memory.h"
 #include "hw/xbox/hle/shader/vattr.h"
+#include "hw/xbox/hle/tex/xdk.h"
 
 #include <GLES3/gl3.h>
 #include <android/log.h>
@@ -21,6 +22,14 @@
 #define GLES_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 #define HLE_GLES_UPLOAD_BYTES (32u << 20)
+#define HLE_GLES_MAX_TEXTURES 2048
+
+typedef struct HleGlesTexture {
+    uint32_t id, xfmt, w, h, levels;
+    GLuint object;
+} HleGlesTexture;
+
+static HleGlesTexture g_textures[HLE_GLES_MAX_TEXTURES];
 
 static bool g_initialized;
 static uint32_t g_bound_rt;
@@ -35,6 +44,9 @@ static GLuint g_draw_program;
 static GLuint g_draw_vao;
 static GLuint g_draw_vbo[HLE_DRAW_MAX_BIND];
 static GLuint g_draw_ibo;
+static GLuint g_draw_sampler;
+static GLint g_draw_sampler_loc = -1;
+static GLint g_draw_use_texture_loc = -1;
 
 static GLuint draw_shader(GLenum type, const char *source)
 {
@@ -58,18 +70,24 @@ static GLuint draw_shader(GLenum type, const char *source)
 static bool draw_program_init(void)
 {
     static const char vs_source[] =
-        "#version 320 es\n"
-        "precision highp float;\n"
-        "layout(location=0) in vec4 a_position;\n"
-        "layout(location=2) in vec4 a_color;\n"
-        "out vec4 v_color;\n"
-        "void main() { gl_Position = a_position; v_color = a_color; }\n";
+        "#version 320 es\\n"
+        "precision highp float;\\n"
+        "layout(location=0) in vec4 a_position;\\n"
+        "layout(location=2) in vec4 a_color;\\n"
+        "layout(location=4) in vec4 a_texcoord0;\\n"
+        "out vec4 v_color;\\n"
+        "out vec2 v_uv;\\n"
+        "void main() { gl_Position = a_position; v_color = a_color; v_uv = a_texcoord0.xy; }\\n";
     static const char fs_source[] =
-        "#version 320 es\n"
-        "precision highp float;\n"
-        "in vec4 v_color;\n"
-        "layout(location=0) out vec4 o_color;\n"
-        "void main() { o_color = v_color; }\n";
+        "#version 320 es\\n"
+        "precision highp float;\\n"
+        "in vec4 v_color;\\n"
+        "in vec2 v_uv;\\n"
+        "uniform sampler2D u_texture;\\n"
+        "uniform int u_use_texture;\\n"
+        "layout(location=0) out vec4 o_color;\\n"
+        "void main() { vec4 t = u_use_texture != 0 ? texture(u_texture, v_uv) : vec4(1.0);"
+        " o_color = v_color * t; }\\n";
     GLuint vs = draw_shader(GL_VERTEX_SHADER, vs_source);
     GLuint fs = draw_shader(GL_FRAGMENT_SHADER, fs_source);
     if (!vs || !fs) {
@@ -97,7 +115,11 @@ static bool draw_program_init(void)
     glGenVertexArrays(1, &g_draw_vao);
     glGenBuffers(HLE_DRAW_MAX_BIND, g_draw_vbo);
     glGenBuffers(1, &g_draw_ibo);
-    return g_draw_vao != 0 && g_draw_ibo != 0;
+    glGenSamplers(1, &g_draw_sampler);
+    g_draw_sampler_loc = glGetUniformLocation(g_draw_program, "u_texture");
+    g_draw_use_texture_loc = glGetUniformLocation(g_draw_program, "u_use_texture");
+    return g_draw_vao != 0 && g_draw_ibo != 0 && g_draw_sampler != 0 &&
+           g_draw_sampler_loc >= 0 && g_draw_use_texture_loc >= 0;
 }
 
 bool hle_gles_commands_init(void)
@@ -145,6 +167,172 @@ static bool command_device(const HleCmdDevice *c)
         }
     }
     return true;
+}
+
+
+static HleGlesTexture *texture_find(uint32_t id)
+{
+    if (!id) return NULL;
+    for (unsigned i = 0; i < HLE_GLES_MAX_TEXTURES; i++) {
+        if (g_textures[i].id == id) return &g_textures[i];
+    }
+    return NULL;
+}
+
+static GLuint texture_handle(uint32_t id, uint32_t *levels)
+{
+    GLuint surface = hle_gles_surface_texture(id);
+    if (surface) {
+        if (levels) *levels = 1;
+        return surface;
+    }
+    HleGlesTexture *t = texture_find(id);
+    if (levels) *levels = t ? t->levels : 0;
+    return t ? t->object : 0;
+}
+
+static bool texture_define(const HleCmdTex *c)
+{
+    if (!c || !c->id || !c->w || !c->h || c->w > 4096 || c->h > 4096 ||
+        c->d != 1 || c->faces != 1 || !c->levels || c->levels > 16 ||
+        c->arena_off > HLE_GLES_UPLOAD_BYTES || c->arena_len > HLE_GLES_UPLOAD_BYTES - c->arena_off) {
+        GLES_LOGE("texture command has unsupported dimensions or storage");
+        return true;
+    }
+
+    bool bgra = false, opaque = false, rgba = false;
+    switch (c->xfmt) {
+    case HLE_XFMT_A8R8G8B8: case HLE_XFMT_LIN_A8R8G8B8:
+        bgra = true;
+        break;
+    case HLE_XFMT_X8R8G8B8: case HLE_XFMT_LIN_X8R8G8B8:
+        bgra = opaque = true;
+        break;
+    case HLE_XFMT_A8B8G8R8: case HLE_XFMT_LIN_A8B8G8R8:
+        rgba = true;
+        break;
+    default:
+        GLES_LOGI("texture %u skipped: GLES texture slice does not map Xbox format 0x%x yet",
+                  c->id, c->xfmt);
+        return true;
+    }
+
+    uint64_t total = 0;
+    for (uint32_t level = 0; level < c->levels; level++) {
+        uint32_t w = MAX(c->w >> level, 1u);
+        uint32_t h = MAX(c->h >> level, 1u);
+        total += (uint64_t)w * h * 4u;
+    }
+    if (total > c->arena_len || total > HLE_GLES_UPLOAD_BYTES - c->arena_off) {
+        GLES_LOGE("texture %u has a truncated arena payload", c->id);
+        return true;
+    }
+
+    HleGlesTexture *t = texture_find(c->id);
+    if (!t) {
+        for (unsigned i = 0; i < HLE_GLES_MAX_TEXTURES; i++) {
+            if (!g_textures[i].id) {
+                t = &g_textures[i];
+                break;
+            }
+        }
+    }
+    if (!t) {
+        GLES_LOGE("GLES texture table full (id %u)", c->id);
+        return true;
+    }
+    if (t->object) glDeleteTextures(1, &t->object);
+    memset(t, 0, sizeof(*t));
+    glGenTextures(1, &t->object);
+    if (!t->object) return false;
+
+    GLint old_unpack = 4;
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &old_unpack);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glBindTexture(GL_TEXTURE_2D, t->object);
+    uint32_t pos = c->arena_off;
+    for (uint32_t level = 0; level < c->levels; level++) {
+        const uint32_t w = MAX(c->w >> level, 1u);
+        const uint32_t h = MAX(c->h >> level, 1u);
+        const size_t bytes = (size_t)w * h * 4u;
+        const uint8_t *src = g_upload_map + pos;
+        uint8_t *converted = NULL;
+        const uint8_t *pixels = src;
+        if (bgra || opaque) {
+            converted = malloc(bytes);
+            if (!converted) {
+                glPixelStorei(GL_UNPACK_ALIGNMENT, old_unpack);
+                glDeleteTextures(1, &t->object);
+                memset(t, 0, sizeof(*t));
+                return false;
+            }
+            for (size_t p = 0; p < (size_t)w * h; p++) {
+                converted[p * 4 + 0] = src[p * 4 + 2];
+                converted[p * 4 + 1] = src[p * 4 + 1];
+                converted[p * 4 + 2] = src[p * 4 + 0];
+                converted[p * 4 + 3] = opaque ? 255 : src[p * 4 + 3];
+            }
+            pixels = converted;
+        } else if (!rgba) {
+            glPixelStorei(GL_UNPACK_ALIGNMENT, old_unpack);
+            glDeleteTextures(1, &t->object);
+            memset(t, 0, sizeof(*t));
+            return true;
+        }
+        glTexImage2D(GL_TEXTURE_2D, (GLint)level, GL_RGBA8, (GLsizei)w, (GLsizei)h,
+                     0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        free(converted);
+        pos += (uint32_t)bytes;
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint)c->levels - 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                    c->levels > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, old_unpack);
+
+    const GLenum error = glGetError();
+    if (error != GL_NO_ERROR) {
+        GLES_LOGE("texture %u upload GL error 0x%04x", c->id, error);
+        glDeleteTextures(1, &t->object);
+        memset(t, 0, sizeof(*t));
+        return false;
+    }
+    *t = (HleGlesTexture){ .id = c->id, .xfmt = c->xfmt, .w = c->w,
+                           .h = c->h, .levels = c->levels, .object = t->object };
+    GLES_LOGI("texture %u uploaded (%ux%u, %u mip levels, Xbox format 0x%x)",
+              c->id, c->w, c->h, c->levels, c->xfmt);
+    return true;
+}
+
+static GLenum sampler_address(uint32_t mode)
+{
+    switch (mode & 7u) {
+    case 2: return GL_MIRRORED_REPEAT;
+    case 3: case 4: case 5: return GL_CLAMP_TO_EDGE;
+    default: return GL_REPEAT;
+    }
+}
+
+static void sampler_apply(const uint32_t *tss, uint32_t levels)
+{
+    const bool mag_linear = (tss[3] & 7u) >= 2;
+    const bool min_linear = (tss[4] & 7u) >= 2;
+    const uint32_t mip = tss[5] & 7u;
+    GLint min_filter = min_linear ? GL_LINEAR : GL_NEAREST;
+    if (levels > 1 && mip) {
+        if (mip >= 2) {
+            min_filter = min_linear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR;
+        } else {
+            min_filter = min_linear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
+        }
+    }
+    glSamplerParameteri(g_draw_sampler, GL_TEXTURE_MIN_FILTER, min_filter);
+    glSamplerParameteri(g_draw_sampler, GL_TEXTURE_MAG_FILTER, mag_linear ? GL_LINEAR : GL_NEAREST);
+    glSamplerParameteri(g_draw_sampler, GL_TEXTURE_WRAP_S, sampler_address(tss[0]));
+    glSamplerParameteri(g_draw_sampler, GL_TEXTURE_WRAP_T, sampler_address(tss[1]));
 }
 
 static GLenum draw_topology(uint32_t prim)
@@ -195,13 +383,26 @@ static bool command_draw_basic(const HleCmdDraw *draw)
 {
     if (!draw || !draw->count || draw->count > (1u << 20) ||
         draw->vsh || (g_draw_state_valid && g_draw_state.psh) ||
-        draw->guest_vb || draw->tex[0] || draw->tex[1] || draw->tex[2] || draw->tex[3] ||
+        draw->guest_vb || draw->tex[1] || draw->tex[2] || draw->tex[3] ||
         !draw->nbind || draw->nbind > HLE_DRAW_MAX_BIND) {
         static bool logged;
         if (!logged) {
             logged = true;
-            GLES_LOGI("draw skipped: basic GLES slice supports only untextured float-attribute "
-                      "draws; Xbox shaders and texture sampling remain pending");
+            GLES_LOGI("draw skipped: basic GLES slice supports fixed-function, arena-backed "
+                      "float position, diffuse color and stage-0 texture draws only");
+        }
+        return true;
+    }
+
+    const bool textured = draw->tex[0] != 0;
+    uint32_t texture_levels = 0;
+    GLuint texture = textured ? texture_handle(draw->tex[0], &texture_levels) : 0;
+    if (textured && (!texture || !g_draw_state_valid ||
+        g_draw_state.tss[0][12] != 4 || g_draw_state.tss[0][16] != 4)) {
+        static bool logged_texture;
+        if (!logged_texture) {
+            logged_texture = true;
+            GLES_LOGI("draw skipped: stage 0 needs a loaded 2D texture and MODULATE color/alpha ops");
         }
         return true;
     }
@@ -214,6 +415,7 @@ static bool command_draw_basic(const HleCmdDraw *draw)
 
     const uint8_t pos_fmt = draw->attr[0] & 0xFF;
     const uint8_t color_fmt = draw->attr[2] & 0xFF;
+    const uint8_t tex_fmt = draw->attr[4] & 0xFF;
     if (hle_vat_type(pos_fmt) != HLE_VAT_F || hle_vat_count(pos_fmt) != 4) {
         static bool logged_position;
         if (!logged_position) {
@@ -222,9 +424,16 @@ static bool command_draw_basic(const HleCmdDraw *draw)
         }
         return true;
     }
-    if (hle_vat_count(color_fmt) && hle_vat_count(color_fmt) != 4) {
+    if (hle_vat_count(color_fmt) && hle_vat_count(color_fmt) != 4) return true;
+    if (textured && (hle_vat_type(tex_fmt) != HLE_VAT_F || hle_vat_count(tex_fmt) < 2)) {
+        static bool logged_uv;
+        if (!logged_uv) {
+            logged_uv = true;
+            GLES_LOGI("draw skipped: stage-0 texture requires float UVs at attribute location 4");
+        }
         return true;
     }
+
     GLenum color_type = 0;
     GLboolean color_normalized = GL_FALSE;
     uint32_t color_component_bytes = 0;
@@ -239,33 +448,25 @@ static bool command_draw_basic(const HleCmdDraw *draw)
     }
 
     uint32_t required[HLE_DRAW_MAX_BIND] = {0};
-    const unsigned used_locations[] = { 0, 2 };
-    for (unsigned i = 0; i < ARRAY_SIZE(used_locations); i++) {
+    const unsigned used_locations[3] = { 0, 2, 4 };
+    const unsigned used_count = textured ? 3 : 2;
+    for (unsigned i = 0; i < used_count; i++) {
         const unsigned loc = used_locations[i];
         const uint32_t a = draw->attr[loc];
         const uint8_t fmt = a & 0xFF;
         const unsigned count = hle_vat_count(fmt);
-        if (!count) continue;
+        if (!count) {
+            if (loc == 4 && textured) return true;
+            continue;
+        }
         const uint32_t binding = (a >> 8) & 0xFF;
         if (binding >= draw->nbind) return true;
-        GLenum type = 0;
-        GLboolean normalized = GL_FALSE;
-        uint32_t component_bytes = 0;
-        if (loc == 0) {
-            type = GL_FLOAT;
-            component_bytes = sizeof(float);
-        } else {
-            type = color_type;
-            normalized = color_normalized;
-            component_bytes = color_component_bytes;
-        }
+        uint32_t component_bytes = sizeof(float);
+        if (loc == 2) component_bytes = color_component_bytes;
         const uint32_t end = (a >> 16) + count * component_bytes;
         if (end > required[binding]) required[binding] = end;
     }
 
-    /* The command's count is an index count for indexed draws, not a vertex
-     * count. The frontend has rebased the 16-bit indices to the lowest
-     * referenced vertex, so the highest index determines the copied range. */
     uint32_t vertex_count = draw->count;
     uint64_t index_bytes = 0;
     const uint16_t *indices = NULL;
@@ -306,17 +507,13 @@ static bool command_draw_basic(const HleCmdDraw *draw)
 
     if (indices) {
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_draw_ibo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)index_bytes,
-                     indices, GL_STREAM_DRAW);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)index_bytes, indices, GL_STREAM_DRAW);
     }
 
     for (unsigned loc = 0; loc < HLE_DRAW_ATTRS; loc++) {
         glDisableVertexAttribArray(loc);
     }
-    for (unsigned loc = 0; loc < HLE_DRAW_ATTRS; loc++) {
-        glDisableVertexAttribArray(loc);
-    }
-    for (unsigned i = 0; i < ARRAY_SIZE(used_locations); i++) {
+    for (unsigned i = 0; i < used_count; i++) {
         const unsigned loc = used_locations[i];
         const uint32_t a = draw->attr[loc];
         const uint8_t fmt = a & 0xFF;
@@ -324,25 +521,33 @@ static bool command_draw_basic(const HleCmdDraw *draw)
         const uint32_t binding = (a >> 8) & 0xFF;
         GLenum type = GL_FLOAT;
         GLboolean normalized = GL_FALSE;
-        uint32_t component_bytes = sizeof(float);
         if (loc == 2) {
             type = color_type;
             normalized = color_normalized;
-            component_bytes = color_component_bytes;
         }
         glBindBuffer(GL_ARRAY_BUFFER, g_draw_vbo[binding]);
         glEnableVertexAttribArray(loc);
         glVertexAttribPointer(loc, (GLint)hle_vat_count(fmt), type, normalized,
-                              (GLsizei)strides[binding],
-                              (const void *)(uintptr_t)(a >> 16));
+                              (GLsizei)strides[binding], (const void *)(uintptr_t)(a >> 16));
     }
-    /* The basic shader has two inputs. An absent location must have the
-     * OpenGL default constant, not an array left enabled by an earlier draw. */
     if (!hle_vat_count(draw->attr[2] & 0xFF)) {
         glVertexAttrib4f(2, 1.0f, 1.0f, 1.0f, 1.0f);
     }
+    if (!textured) {
+        glVertexAttrib4f(4, 0.0f, 0.0f, 0.0f, 1.0f);
+    }
 
     glUseProgram(g_draw_program);
+    glUniform1i(g_draw_sampler_loc, 0);
+    glUniform1i(g_draw_use_texture_loc, textured ? 1 : 0);
+    if (textured) {
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glBindSampler(0, g_draw_sampler);
+        sampler_apply(g_draw_state.tss[0], texture_levels);
+    } else {
+        glBindSampler(0, 0);
+    }
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_STENCIL_TEST);
     glDisable(GL_BLEND);
@@ -350,8 +555,6 @@ static bool command_draw_basic(const HleCmdDraw *draw)
     if (draw->ib_off == UINT32_MAX) {
         glDrawArrays(topology, 0, (GLsizei)draw->count);
     } else {
-        /* pbdraw.c rebases 16-bit indices to the lowest referenced vertex
-         * and copies that vertex range to each binding's start. */
         glDrawElements(topology, (GLsizei)draw->count, GL_UNSIGNED_SHORT, NULL);
     }
     const GLenum error = glGetError();
@@ -360,13 +563,14 @@ static bool command_draw_basic(const HleCmdDraw *draw)
         return false;
     }
     g_draw_count++;
-    if (g_draw_count <= 2) {
-        GLES_LOGI("HLE draw %llu executed (topology %u, %u elements, %s, %u bindings)",
+    if (g_draw_count <= 3) {
+        GLES_LOGI("HLE draw %llu executed (topology %u, %u elements, %s, texture %u, %u bindings)",
                   (unsigned long long)g_draw_count, draw->prim, draw->count,
-                  draw->ib_off == UINT32_MAX ? "arrays" : "indexed", draw->nbind);
+                  draw->ib_off == UINT32_MAX ? "arrays" : "indexed", draw->tex[0], draw->nbind);
     }
     return true;
 }
+
 
 bool hle_gles_commands_pump(uint32_t *processed)
 {
@@ -432,6 +636,9 @@ bool hle_gles_commands_pump(uint32_t *processed)
         case HLE_OP_CLEAR:
             ok = hle_gles_surface_clear((const HleCmdClear *)payload);
             break;
+        case HLE_OP_TEX:
+            ok = texture_define((const HleCmdTex *)payload);
+            break;
         case HLE_OP_STATE:
             g_draw_state = *(const HleCmdState *)payload;
             g_draw_state_valid = true;
@@ -463,7 +670,6 @@ bool hle_gles_commands_pump(uint32_t *processed)
         /* Not implemented in the first command slice. Leave the commands
          * consumed and report the first occurrence, so the ring cannot jam. */
         case HLE_OP_READBACK:
-        case HLE_OP_TEX:
         case HLE_OP_VSH:
         case HLE_OP_VIS_BEGIN:
         case HLE_OP_VIS_END:
