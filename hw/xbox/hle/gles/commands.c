@@ -1144,7 +1144,7 @@ static bool command_draw_basic(const HleCmdDraw *draw)
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, texture);
         glBindSampler(0, g_draw_sampler);
-        sampler_apply(g_draw_state.tss[0], texture_levels);
+        sampler_apply(g_draw_sampler, g_draw_state.tss[0], texture_levels);
     } else {
         glBindSampler(0, 0);
     }
