@@ -785,7 +785,6 @@ bool hle_gles_commands_pump(uint32_t *processed)
             if (g_backend_active && rb->value) hle_tl_gles_complete(rb->value);
             break;
         }
-        case HLE_OP_VSH:
         case HLE_OP_VIS_BEGIN:
         case HLE_OP_VIS_END:
         case HLE_OP_GAMMA:
