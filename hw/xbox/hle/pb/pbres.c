@@ -11,7 +11,7 @@
 #include "hw/xbox/hle/pb/pbres.h"
 #include "hw/xbox/hle/tex/xdk_res.h"
 #include "hw/xbox/hle/tex/xg_swizzle.h"
-#include "hw/xbox/hle/vk/back.h"
+#include "hw/xbox/hle/gpu/backend.h"
 #include "hw/xbox/hle/vk/guest_ram.h"
 
 /* ---- arena ------------------------------------------------------------------- */

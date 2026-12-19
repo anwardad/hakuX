@@ -4,7 +4,7 @@
 #include "hw/xbox/hle/base.h"
 #include "hw/xbox/hle/hitch.h"
 #include "hw/xbox/hle/front/fe.h"
-#include "hw/xbox/hle/vk/back.h"
+#include "hw/xbox/hle/gpu/backend.h"
 
 #define HLE_RING_BYTES (16u << 20)
 

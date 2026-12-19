@@ -6,7 +6,7 @@
 #define HW_XBOX_HLE_VK_BACK_INT_H
 
 #include "hw/xbox/hle/vk/vkdev.h"
-#include "hw/xbox/hle/vk/back.h"
+#include "hw/xbox/hle/gpu/backend.h"
 #include "hw/xbox/hle/front/cmd.h"
 
 /* timeline.c */

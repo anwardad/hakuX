@@ -13,8 +13,8 @@
 #include "hw/xbox/hle/pb/pbstate.h"
 #include "hw/xbox/hle/pb/pusher.h"
 #include "hw/xbox/hle/prop.h"
-#include "hw/xbox/hle/vk/back.h"
-#include "hw/xbox/hle/vk/display.h"
+#include "hw/xbox/hle/gpu/backend.h"
+#include "hw/xbox/hle/gpu/display.h"
 
 #ifdef __ANDROID__
 #include <sys/system_properties.h>
