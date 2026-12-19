@@ -160,11 +160,37 @@ static GLenum draw_topology(uint32_t prim)
     }
 }
 
-/* The first GLES draw path is deliberately narrow: a fixed-function,
- * untextured, non-indexed draw with float4 position and diffuse inputs.
- * This proves HLE vertex-buffer offsets, attribute declarations and primitive
- * topology on the GLES driver before the full FF / pixel-shader generators
- * are ported to GLSL ES 3.20. */
+/* The first GLES draw path is deliberately narrow: untextured fixed-function
+ * draws with float4 positions and common scalar/vector diffuse encodings.
+ * The full NV2A shader generators and texture stages remain separate work. */
+static bool draw_vat_gl(uint8_t fmt, GLenum *type, GLboolean *normalized, uint32_t *component_bytes)
+{
+    switch (hle_vat_type(fmt)) {
+    case HLE_VAT_F:
+        *type = GL_FLOAT;
+        *normalized = GL_FALSE;
+        *component_bytes = sizeof(float);
+        return true;
+    case HLE_VAT_UB_OGL:
+        *type = GL_UNSIGNED_BYTE;
+        *normalized = GL_TRUE;
+        *component_bytes = sizeof(uint8_t);
+        return true;
+    case HLE_VAT_S1:
+        *type = GL_SHORT;
+        *normalized = GL_TRUE;
+        *component_bytes = sizeof(int16_t);
+        return true;
+    case HLE_VAT_S32K:
+        *type = GL_SHORT;
+        *normalized = GL_FALSE;
+        *component_bytes = sizeof(int16_t);
+        return true;
+    default:
+        return false;
+    }
+}
+
 static bool command_draw_basic(const HleCmdDraw *draw)
 {
     if (!draw || !draw->count || draw->count > (1u << 20) ||
@@ -186,29 +212,54 @@ static bool command_draw_basic(const HleCmdDraw *draw)
         return true;
     }
 
-    uint32_t pos_fmt = draw->attr[0] & 0xFF;
-    uint32_t color_fmt = draw->attr[2] & 0xFF;
-    if (hle_vat_type(pos_fmt) != HLE_VAT_F || hle_vat_count(pos_fmt) != 4 ||
-        hle_vat_type(color_fmt) != HLE_VAT_F || hle_vat_count(color_fmt) != 4) {
-        static bool logged_format;
-        if (!logged_format) {
-            logged_format = true;
-            GLES_LOGI("draw skipped: basic GLES path requires float4 position at location 0 "
-                      "and float4 diffuse at location 2");
+    const uint8_t pos_fmt = draw->attr[0] & 0xFF;
+    const uint8_t color_fmt = draw->attr[2] & 0xFF;
+    if (hle_vat_type(pos_fmt) != HLE_VAT_F || hle_vat_count(pos_fmt) != 4) {
+        static bool logged_position;
+        if (!logged_position) {
+            logged_position = true;
+            GLES_LOGI("draw skipped: basic GLES path requires float4 position at location 0");
+        }
+        return true;
+    }
+    if (hle_vat_count(color_fmt) && hle_vat_count(color_fmt) != 4) {
+        return true;
+    }
+    GLenum color_type = 0;
+    GLboolean color_normalized = GL_FALSE;
+    uint32_t color_component_bytes = 0;
+    if (hle_vat_count(color_fmt) &&
+        !draw_vat_gl(color_fmt, &color_type, &color_normalized, &color_component_bytes)) {
+        static bool logged_color;
+        if (!logged_color) {
+            logged_color = true;
+            GLES_LOGI("draw skipped: unsupported diffuse vertex format 0x%x", color_fmt);
         }
         return true;
     }
 
     uint32_t required[HLE_DRAW_MAX_BIND] = {0};
-    for (unsigned loc = 0; loc < HLE_DRAW_ATTRS; loc++) {
+    const unsigned used_locations[] = { 0, 2 };
+    for (unsigned i = 0; i < ARRAY_SIZE(used_locations); i++) {
+        const unsigned loc = used_locations[i];
         const uint32_t a = draw->attr[loc];
-        const uint32_t fmt = a & 0xFF;
-        if (!hle_vat_count(fmt)) continue;
+        const uint8_t fmt = a & 0xFF;
+        const unsigned count = hle_vat_count(fmt);
+        if (!count) continue;
         const uint32_t binding = (a >> 8) & 0xFF;
-        if (binding >= draw->nbind || hle_vat_type(fmt) != HLE_VAT_F) {
-            return true;
+        if (binding >= draw->nbind) return true;
+        GLenum type = 0;
+        GLboolean normalized = GL_FALSE;
+        uint32_t component_bytes = 0;
+        if (loc == 0) {
+            type = GL_FLOAT;
+            component_bytes = sizeof(float);
+        } else {
+            type = color_type;
+            normalized = color_normalized;
+            component_bytes = color_component_bytes;
         }
-        const uint32_t end = (a >> 16) + hle_vat_count(fmt) * sizeof(float);
+        const uint32_t end = (a >> 16) + count * component_bytes;
         if (end > required[binding]) required[binding] = end;
     }
 
@@ -239,6 +290,7 @@ static bool command_draw_basic(const HleCmdDraw *draw)
     uint32_t strides[HLE_DRAW_MAX_BIND] = {0};
     glBindVertexArray(g_draw_vao);
     for (unsigned b = 0; b < draw->nbind; b++) {
+        if (!required[b]) continue;
         const uint32_t stride = draw->bind_stride[b] ? draw->bind_stride[b] : required[b];
         const uint64_t bytes = (uint64_t)(vertex_count - 1) * stride + required[b];
         const uint64_t off = draw->bind_off[b];
@@ -262,13 +314,25 @@ static bool command_draw_basic(const HleCmdDraw *draw)
         glDisableVertexAttribArray(loc);
     }
     for (unsigned loc = 0; loc < HLE_DRAW_ATTRS; loc++) {
+        glDisableVertexAttribArray(loc);
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(used_locations); i++) {
+        const unsigned loc = used_locations[i];
         const uint32_t a = draw->attr[loc];
-        const uint32_t fmt = a & 0xFF;
+        const uint8_t fmt = a & 0xFF;
         if (!hle_vat_count(fmt)) continue;
         const uint32_t binding = (a >> 8) & 0xFF;
+        GLenum type = GL_FLOAT;
+        GLboolean normalized = GL_FALSE;
+        uint32_t component_bytes = sizeof(float);
+        if (loc == 2) {
+            type = color_type;
+            normalized = color_normalized;
+            component_bytes = color_component_bytes;
+        }
         glBindBuffer(GL_ARRAY_BUFFER, g_draw_vbo[binding]);
         glEnableVertexAttribArray(loc);
-        glVertexAttribPointer(loc, (GLint)hle_vat_count(fmt), GL_FLOAT, GL_FALSE,
+        glVertexAttribPointer(loc, (GLint)hle_vat_count(fmt), type, normalized,
                               (GLsizei)strides[binding],
                               (const void *)(uintptr_t)(a >> 16));
     }
