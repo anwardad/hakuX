@@ -191,6 +191,14 @@ static GLuint texture_handle(uint32_t id, uint32_t *levels)
     return t ? t->object : 0;
 }
 
+static void texture_destroy(uint32_t id)
+{
+    HleGlesTexture *t = texture_find(id);
+    if (!t) return;
+    if (t->object) glDeleteTextures(1, &t->object);
+    memset(t, 0, sizeof(*t));
+}
+
 static bool texture_define(const HleCmdTex *c)
 {
     if (!c || !c->id || !c->w || !c->h || c->w > 4096 || c->h > 4096 ||
@@ -594,12 +602,20 @@ bool hle_gles_commands_pump(uint32_t *processed)
         case HLE_OP_DEVICE_RESET:
             ok = command_device((const HleCmdDevice *)payload);
             break;
-        case HLE_OP_OBJ_CREATE:
-            ok = hle_gles_surface_define(&((const HleCmdObj *)payload)->s);
+        case HLE_OP_OBJ_CREATE: {
+            const HleCmdObj *obj = payload;
+            /* An uploaded texture that becomes a render target now has its
+             * storage in the surface image, not the old standalone texture. */
+            texture_destroy(obj->s.id);
+            ok = hle_gles_surface_define(&obj->s);
             break;
-        case HLE_OP_OBJ_DESTROY:
-            hle_gles_surface_destroy(((const HleCmdObjDestroy *)payload)->id);
+        }
+        case HLE_OP_OBJ_DESTROY: {
+            const uint32_t id = ((const HleCmdObjDestroy *)payload)->id;
+            texture_destroy(id);
+            hle_gles_surface_destroy(id);
             break;
+        }
         case HLE_OP_SET_RT: {
             const HleCmdSetRt *c = payload;
             ok = hle_gles_surface_bind(c->rt, c->ds);
