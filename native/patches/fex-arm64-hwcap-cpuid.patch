@@ -75,8 +75,8 @@ diff --git a/Source/Common/HostFeatures.cpp b/Source/Common/HostFeatures.cpp
 +  const uint64_t HostHWCAP = ::getauxval(AT_HWCAP);
 +  // HWCAP_CPUID is bit 11 in the Linux arm64 AT_HWCAP ABI. Define the bit
 +  // locally instead of depending on newer NDK/kernel headers to provide it.
-+  constexpr uint64_t HWCAP_CPUID = uint64_t {1} << 11;
-+  const bool CanReadIDRegisters = (HostHWCAP & HWCAP_CPUID) != 0;
++  constexpr uint64_t HAKUX_HWCAP_CPUID = uint64_t {1} << 11;
++  const bool CanReadIDRegisters = (HostHWCAP & HAKUX_HWCAP_CPUID) != 0;
 +#else
 +  const bool CanReadIDRegisters = true;
 +#endif
