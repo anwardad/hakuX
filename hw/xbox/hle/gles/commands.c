@@ -70,24 +70,24 @@ static GLuint draw_shader(GLenum type, const char *source)
 static bool draw_program_init(void)
 {
     static const char vs_source[] =
-        "#version 320 es\\n"
-        "precision highp float;\\n"
-        "layout(location=0) in vec4 a_position;\\n"
-        "layout(location=2) in vec4 a_color;\\n"
-        "layout(location=4) in vec4 a_texcoord0;\\n"
-        "out vec4 v_color;\\n"
-        "out vec2 v_uv;\\n"
-        "void main() { gl_Position = a_position; v_color = a_color; v_uv = a_texcoord0.xy; }\\n";
+        "#version 320 es\n"
+        "precision highp float;\n"
+        "layout(location=0) in vec4 a_position;\n"
+        "layout(location=2) in vec4 a_color;\n"
+        "layout(location=4) in vec4 a_texcoord0;\n"
+        "out vec4 v_color;\n"
+        "out vec2 v_uv;\n"
+        "void main() { gl_Position = a_position; v_color = a_color; v_uv = a_texcoord0.xy; }\n";
     static const char fs_source[] =
-        "#version 320 es\\n"
-        "precision highp float;\\n"
-        "in vec4 v_color;\\n"
-        "in vec2 v_uv;\\n"
-        "uniform sampler2D u_texture;\\n"
-        "uniform int u_use_texture;\\n"
-        "layout(location=0) out vec4 o_color;\\n"
+        "#version 320 es\n"
+        "precision highp float;\n"
+        "in vec4 v_color;\n"
+        "in vec2 v_uv;\n"
+        "uniform sampler2D u_texture;\n"
+        "uniform int u_use_texture;\n"
+        "layout(location=0) out vec4 o_color;\n"
         "void main() { vec4 t = u_use_texture != 0 ? texture(u_texture, v_uv) : vec4(1.0);"
-        " o_color = v_color * t; }\\n";
+        " o_color = v_color * t; }\n";
     GLuint vs = draw_shader(GL_VERTEX_SHADER, vs_source);
     GLuint fs = draw_shader(GL_FRAGMENT_SHADER, fs_source);
     if (!vs || !fs) {
