@@ -720,8 +720,9 @@ int hle_vk_init(void)
             c->local_read, c->fbfetch, c->cache_control, c->swapchain);
     hle_log("hakuX-hle-back", "vk: timeline_sem=%d bc=%d vids=%d push=%d push_desc=%d cbc=%d cbc_any=%d "
             "x4444=%d d24s8=%d bda=%d ahb=%d vk13=%d dyn_render=%d sync2=%d eds1=%d eds2=%d "
-            "bindless=%d depth_clamp=%d (0: the substitute runs)", c->bc, c->vids, c->push,
-            c->timeline_sem, c->bc, c->vids, c->push, c->push_desc, c->cbc, c->cbc_any, c->x4444, c->d24s8, c->bda, c->ahb, c->vk13,
+            "bindless=%d depth_clamp=%d (0: the substitute runs)", c->timeline_sem, c->bc,
+            c->vids, c->push, c->push_desc, c->cbc, c->cbc_any, c->x4444, c->d24s8, c->bda,
+            c->ahb, c->vk13,
             c->dyn_render, c->sync2, c->eds1, c->eds2, c->bindless, c->depth_clamp);
     hle_quirks_init(v->phys);           /* what this driver needs worked around */
     return 0;
