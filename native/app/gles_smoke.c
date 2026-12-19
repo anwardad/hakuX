@@ -1,6 +1,9 @@
 #include "native/app/gles_smoke.h"
 #include "native/app/app.h"
+#include "hw/xbox/hle/gles/commands.h"
 #include "hw/xbox/hle/gles/surface.h"
+#include "hw/xbox/hle/front/fe.h"
+#include "hw/xbox/hle/front/cmd.h"
 #include "hw/xbox/hle/tex/xdk.h"
 
 #include <GLES3/gl3.h>
@@ -115,36 +118,48 @@ bool nc_gles_smoke_init(void)
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat),
                           (const void *)(2 * sizeof(GLfloat)));
 
-    /* Exercise the same surface descriptor and clear path the Xbox backend
-     * will consume; this target is sampled by the full-screen smoke quad. */
-    if (!hle_gles_surface_init()) {
-        nc_log("hakuX-app", "GLES smoke: render-target manager initialization failed");
+    /*
+     * Submit a small real HLE command stream: device creation, target binding
+     * and four scissored clears. The GLES command consumer reads the same
+     * front-end ring that the Xbox HLE producer writes.
+     */
+    if (!hle_gles_commands_init()) {
+        nc_log("hakuX-app", "GLES smoke: command consumer initialization failed");
         return false;
     }
     const HleSurfDesc target = {
         .id = 1, .xfmt = HLE_XFMT_A8R8G8B8, .w = 2, .h = 2, .levels = 1, .faces = 1
     };
-    if (!hle_gles_surface_define(&target) || !hle_gles_surface_bind(1, 0)) {
-        nc_log("hakuX-app", "GLES smoke: Xbox-format render target creation failed");
+    HleCmdDevice *device = hle_fe_begin(HLE_OP_DEVICE_CREATE, sizeof(*device));
+    device->disp_w = 2;
+    device->disp_h = 2;
+    device->nsurf = 1;
+    device->surf[0] = target;
+
+    HleCmdSetRt *set_rt = hle_fe_begin(HLE_OP_SET_RT, sizeof(*set_rt));
+    set_rt->rt = 1;
+
+    const HleRect rects[4] = {
+        { 0, 0, 1, 1 }, { 1, 0, 2, 1 }, { 0, 1, 1, 2 }, { 1, 1, 2, 2 }
+    };
+    const uint32_t colors[4] = {
+        0xFF3070FFu, 0xFFFFE030u, 0xFFFF3030u, 0xFF30FF60u
+    };
+    for (unsigned i = 0; i < 4; i++) {
+        HleCmdClear *clear = hle_fe_begin(HLE_OP_CLEAR, sizeof(*clear));
+        clear->flags = HLE_CLEAR_TARGET;
+        clear->color = colors[i];
+        clear->z = 1.0f;
+        clear->nrects = 1;
+        clear->rect[0] = rects[i];
+    }
+    hle_fe_commit();
+
+    uint32_t processed = 0;
+    if (!hle_gles_commands_pump(&processed) || processed != 6) {
+        nc_log("hakuX-app", "GLES smoke: expected 6 HLE commands, processed %u", processed);
         return false;
     }
-    const HleRect top_left = { 0, 0, 1, 1 };
-    const HleRect top_right = { 1, 0, 2, 1 };
-    const HleRect bottom_left = { 0, 1, 1, 2 };
-    const HleRect bottom_right = { 1, 1, 2, 2 };
-    HleCmdClear clear = { .flags = HLE_CLEAR_TARGET, .z = 1.0f, .nrects = 1 };
-    clear.rect[0] = top_left;
-    clear.color = 0xFF3070FFu;
-    if (!hle_gles_surface_clear(&clear)) return false;
-    clear.rect[0] = top_right;
-    clear.color = 0xFFFFE030u;
-    if (!hle_gles_surface_clear(&clear)) return false;
-    clear.rect[0] = bottom_left;
-    clear.color = 0xFFFF3030u;
-    if (!hle_gles_surface_clear(&clear)) return false;
-    clear.rect[0] = bottom_right;
-    clear.color = 0xFF30FF60u;
-    if (!hle_gles_surface_clear(&clear)) return false;
     g_texture = hle_gles_surface_texture(1);
     if (!g_texture) {
         nc_log("hakuX-app", "GLES smoke: render-target texture was not created");
@@ -166,7 +181,7 @@ bool nc_gles_smoke_init(void)
     }
 
     g_ready = true;
-    nc_log("hakuX-app", "GLES smoke: GLSL ES 3.20, Xbox RGBA8 target FBO, scissored clears and texture sampling ready");
+    nc_log("hakuX-app", "GLES smoke: GLES 3.2, HLE command ring, Xbox RGBA8 FBO, clears and sampling ready");
     return true;
 }
 

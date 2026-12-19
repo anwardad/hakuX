@@ -40,6 +40,7 @@ add_library(hakux_hle STATIC
   ${NC_HLE}/front/fe.c
   ${NC_HLE}/front/ring.c
   ${NC_HLE}/gles/surface.c
+  ${NC_HLE}/gles/commands.c
   ${NC_HLE}/mem/barrier.c
   ${NC_HLE}/mem/guestmem.c
   ${NC_HLE}/mem/pageuse.c
