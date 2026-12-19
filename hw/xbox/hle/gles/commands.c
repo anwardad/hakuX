@@ -38,16 +38,14 @@ bool hle_gles_commands_init(void)
 
 static bool command_device(const HleCmdDevice *c)
 {
-    if (!c || c->nsurf > HLE_CMD_MAX_SURF) {
-        GLES_LOGE("invalid device command surface count");
+    if (!c || !hle_gles_surface_init()) {
+        GLES_LOGE("invalid device command or surface manager unavailable");
         return false;
     }
-    hle_gles_surface_reset();
-    if (!hle_gles_surface_init()) {
-        return false;
-    }
-    g_bound_rt = 0;
-    for (uint32_t i = 0; i < c->nsurf; i++) {
+    /* DEVICE_RESET does not destroy title-owned resources by itself. The
+     * producer's OBJ_DESTROY records retire the old device surfaces. */
+    const uint32_t nsurf = c->nsurf > HLE_CMD_MAX_SURF ? HLE_CMD_MAX_SURF : c->nsurf;
+    for (uint32_t i = 0; i < nsurf; i++) {
         if (!hle_gles_surface_define(&c->surf[i])) {
             GLES_LOGE("device surface %u (id %u, format 0x%x) could not be created",
                       i, c->surf[i].id, c->surf[i].xfmt);
@@ -70,9 +68,11 @@ bool hle_gles_commands_pump(uint32_t *processed)
     const HleCmdHdr *h;
     uint32_t n = 0;
     while ((h = hle_ring_peek(ring)) != NULL) {
+        const uint16_t op = h->op;
+        const uint32_t len = h->len;
         const void *payload = hle_cmd_payload(h);
         bool ok = true;
-        switch (h->op) {
+        switch (op) {
         case HLE_OP_DEVICE_CREATE:
         case HLE_OP_DEVICE_RESET:
             ok = command_device((const HleCmdDevice *)payload);
@@ -95,16 +95,21 @@ bool hle_gles_commands_pump(uint32_t *processed)
             const HleCmdViewport *c = payload;
             uint32_t target_w = 0, target_h = 0;
             hle_gles_surface_size(g_bound_rt, &target_w, &target_h);
-            if (c->w && c->h && target_h) {
-                const int32_t y = (int32_t)target_h - (int32_t)(c->y + c->h);
-                glViewport((GLint)c->x, (GLint)(y < 0 ? 0 : y),
-                           (GLsizei)c->w, (GLsizei)c->h);
+            if (c->w && c->h && target_w && target_h &&
+                c->x < target_w && c->y < target_h) {
+                const uint32_t w = c->w > target_w - c->x ? target_w - c->x : c->w;
+                const uint32_t h = c->h > target_h - c->y ? target_h - c->y : c->h;
+                const GLint x = (GLint)c->x;
+                const GLint y = (GLint)(target_h - (c->y + h));
+                glViewport(x, y, (GLsizei)w, (GLsizei)h);
                 if (c->clip) {
+                    int32_t x1 = c->cx1 < 0 ? 0 : c->cx1;
+                    int32_t y1 = c->cy1 < 0 ? 0 : c->cy1;
+                    int32_t x2 = c->cx2 > (int32_t)target_w ? (int32_t)target_w : c->cx2;
+                    int32_t y2 = c->cy2 > (int32_t)target_h ? (int32_t)target_h : c->cy2;
                     glEnable(GL_SCISSOR_TEST);
-                    const int32_t cy = (int32_t)target_h - c->cy2;
-                    glScissor(c->cx1, cy < 0 ? 0 : cy,
-                              c->cx2 > c->cx1 ? c->cx2 - c->cx1 : 0,
-                              c->cy2 > c->cy1 ? c->cy2 - c->cy1 : 0);
+                    glScissor(x1, (GLint)target_h - y2,
+                              x2 > x1 ? x2 - x1 : 0, y2 > y1 ? y2 - y1 : 0);
                 } else {
                     glDisable(GL_SCISSOR_TEST);
                 }
@@ -140,15 +145,20 @@ bool hle_gles_commands_pump(uint32_t *processed)
         case HLE_OP_UPLOAD:
         case HLE_OP_ZWRITE:
             break;
-        default:
-            GLES_LOGE("unsupported HLE command opcode %u (len %u)", h->op, h->len);
+        default: {
+            static uint32_t warned_ops;
+            if (op < 32 && !(warned_ops & (1u << op))) {
+                warned_ops |= 1u << op;
+                GLES_LOGE("unsupported HLE command opcode %u (len %u)", op, len);
+            }
             break;
+        }
         }
         hle_ring_consume(ring);
         n++;
         g_total_commands++;
         if (!ok) {
-            GLES_LOGE("HLE command %u failed (opcode %u)", n, h->op);
+            GLES_LOGE("HLE command %u failed (opcode %u)", n, op);
             if (processed) {
                 *processed = n;
             }
