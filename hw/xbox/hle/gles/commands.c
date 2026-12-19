@@ -49,8 +49,8 @@ typedef struct HleGlesVshProgram {
     uint64_t hash;
     HleVshKey key;
     GLuint program;
-    GLint tex0_loc;
-    GLint has_tex0_loc;
+    GLint tex_loc[HLE_FF_STAGES];
+    GLint has_tex_loc[HLE_FF_STAGES];
 } HleGlesVshProgram;
 
 typedef struct HleGlesAttrib {
@@ -113,6 +113,7 @@ static GLuint g_draw_vao;
 static GLuint g_draw_vbo[HLE_DRAW_MAX_BIND];
 static GLuint g_draw_ibo;
 static GLuint g_draw_sampler;
+static GLuint g_vsh_samplers[HLE_FF_STAGES];
 static GLint g_draw_sampler_loc = -1;
 static GLint g_draw_use_texture_loc = -1;
 static GLint g_draw_mvp_loc = -1;
@@ -191,11 +192,14 @@ static bool draw_program_init(void)
     glGenBuffers(HLE_DRAW_MAX_BIND, g_draw_vbo);
     glGenBuffers(1, &g_draw_ibo);
     glGenSamplers(1, &g_draw_sampler);
+    glGenSamplers(HLE_FF_STAGES, g_vsh_samplers);
     g_draw_sampler_loc = glGetUniformLocation(g_draw_program, "u_texture");
     g_draw_use_texture_loc = glGetUniformLocation(g_draw_program, "u_use_texture");
     g_draw_mvp_loc = glGetUniformLocation(g_draw_program, "u_mvp");
     g_draw_use_mvp_loc = glGetUniformLocation(g_draw_program, "u_use_mvp");
-    return g_draw_vao != 0 && g_draw_ibo != 0 && g_draw_sampler != 0 &&
+    bool stage_samplers_ready = true;
+    for (unsigned i = 0; i < HLE_FF_STAGES; i++) stage_samplers_ready &= g_vsh_samplers[i] != 0;
+    return g_draw_vao != 0 && g_draw_ibo != 0 && g_draw_sampler != 0 && stage_samplers_ready &&
            g_draw_sampler_loc >= 0 && g_draw_use_texture_loc >= 0 &&
            g_draw_mvp_loc >= 0 && g_draw_use_mvp_loc >= 0;
 }
@@ -446,7 +450,7 @@ static GLenum sampler_address(uint32_t mode)
     }
 }
 
-static void sampler_apply(const uint32_t *tss, uint32_t levels)
+static void sampler_apply(GLuint sampler, const uint32_t *tss, uint32_t levels)
 {
     const bool mag_linear = (tss[3] & 7u) >= 2;
     const bool min_linear = (tss[4] & 7u) >= 2;
@@ -459,10 +463,10 @@ static void sampler_apply(const uint32_t *tss, uint32_t levels)
             min_filter = min_linear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
         }
     }
-    glSamplerParameteri(g_draw_sampler, GL_TEXTURE_MIN_FILTER, min_filter);
-    glSamplerParameteri(g_draw_sampler, GL_TEXTURE_MAG_FILTER, mag_linear ? GL_LINEAR : GL_NEAREST);
-    glSamplerParameteri(g_draw_sampler, GL_TEXTURE_WRAP_S, sampler_address(tss[0]));
-    glSamplerParameteri(g_draw_sampler, GL_TEXTURE_WRAP_T, sampler_address(tss[1]));
+    glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, min_filter);
+    glSamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, mag_linear ? GL_LINEAR : GL_NEAREST);
+    glSamplerParameteri(sampler, GL_TEXTURE_WRAP_S, sampler_address(tss[0]));
+    glSamplerParameteri(sampler, GL_TEXTURE_WRAP_T, sampler_address(tss[1]));
 }
 
 static GLenum draw_topology(uint32_t prim)
@@ -588,13 +592,14 @@ static bool shader_make_es(const HleVshKey *key, const uint32_t *tokens,
 
 static GLuint vsh_program_get(uint64_t hash, const HleVshKey *key,
                               const uint32_t *tokens, uint32_t nslots,
-                              GLint *tex0_loc, GLint *has_tex0_loc)
+                              GLint tex_loc[HLE_FF_STAGES],
+                              GLint has_tex_loc[HLE_FF_STAGES])
 {
     for (unsigned i = 0; i < HLE_GLES_MAX_VSH_PROGRAMS; i++) {
         HleGlesVshProgram *p = &g_vsh_programs[i];
         if (p->alive && p->hash == hash && !memcmp(&p->key, key, sizeof(*key))) {
-            *tex0_loc = p->tex0_loc;
-            *has_tex0_loc = p->has_tex0_loc;
+            memcpy(tex_loc, p->tex_loc, sizeof(p->tex_loc));
+            memcpy(has_tex_loc, p->has_tex_loc, sizeof(p->has_tex_loc));
             return p->program;
         }
     }
@@ -613,26 +618,34 @@ static GLuint vsh_program_get(uint64_t hash, const HleVshKey *key,
     }
     const char *flat = key->flat ? "flat " : "";
     snprintf(fs_source, 2048,
-        "#version 320 es\n"
-        "precision highp float;\n"
-        "precision highp int;\n"
-        "precision highp sampler2D;\n"
-        "layout(location=0) %sin vec4 vDiffuse;\n"
-        "layout(location=1) %sin vec4 vSpecular;\n"
-        "layout(location=2) in vec4 vTex0;\n"
-        "uniform sampler2D uTexture0;\n"
-        "uniform int uHasTexture0;\n"
-        "layout(location=0) out vec4 oColor;\n"
-        "void main() {\n"
-        "  vec4 color = vDiffuse;\n"
-        "  if (uHasTexture0 != 0) {\n"
-        "    float q = abs(vTex0.w) > 1.0e-20 ? vTex0.w : 1.0;\n"
-        "    vec4 texel = texture(uTexture0, vTex0.xy / q);\n"
-        "    if (dot(color.rgb, color.rgb) < 1.0e-8) color = texel;\n"
-        "    else color *= texel;\n"
-        "  }\n"
-        "  oColor = clamp(color + vSpecular, 0.0, 1.0);\n"
-        "}\n", flat, flat);
+        "#version 320 es\\n"
+        "precision highp float;\\n"
+        "precision highp int;\\n"
+        "precision highp sampler2D;\\n"
+        "layout(location=0) %sin vec4 vDiffuse;\\n"
+        "layout(location=1) %sin vec4 vSpecular;\\n"
+        "layout(location=2) in vec4 vTex0;\\n"
+        "layout(location=3) in vec4 vTex1;\\n"
+        "layout(location=4) in vec4 vTex2;\\n"
+        "layout(location=5) in vec4 vTex3;\\n"
+        "uniform sampler2D uTexture0; uniform sampler2D uTexture1;\\n"
+        "uniform sampler2D uTexture2; uniform sampler2D uTexture3;\\n"
+        "uniform int uHasTexture0; uniform int uHasTexture1;\\n"
+        "uniform int uHasTexture2; uniform int uHasTexture3;\\n"
+        "layout(location=0) out vec4 oColor;\\n"
+        "void main() {\\n"
+        "  vec4 color = vDiffuse;\\n"
+        "  bool hasColor = dot(color.rgb, color.rgb) > 1.0e-8;\\n"
+        "  if (uHasTexture0 != 0) { float q=abs(vTex0.w)>1.0e-20?vTex0.w:1.0;"
+        " vec4 t=texture(uTexture0,vTex0.xy/q); color=hasColor?color*t:t; hasColor=true; }\\n"
+        "  if (uHasTexture1 != 0) { float q=abs(vTex1.w)>1.0e-20?vTex1.w:1.0;"
+        " vec4 t=texture(uTexture1,vTex1.xy/q); color=hasColor?color*t:t; hasColor=true; }\\n"
+        "  if (uHasTexture2 != 0) { float q=abs(vTex2.w)>1.0e-20?vTex2.w:1.0;"
+        " vec4 t=texture(uTexture2,vTex2.xy/q); color=hasColor?color*t:t; hasColor=true; }\\n"
+        "  if (uHasTexture3 != 0) { float q=abs(vTex3.w)>1.0e-20?vTex3.w:1.0;"
+        " vec4 t=texture(uTexture3,vTex3.xy/q); color=hasColor?color*t:t; hasColor=true; }\\n"
+        "  oColor = clamp(color + vSpecular, 0.0, 1.0);\\n"
+        "}\\n", flat, flat);
     GLuint vs = draw_shader(GL_VERTEX_SHADER, vs_source);
     GLuint fs = draw_shader(GL_FRAGMENT_SHADER, fs_source);
     free(vs_source);
@@ -659,22 +672,30 @@ static GLuint vsh_program_get(uint64_t hash, const HleVshKey *key,
         return 0;
     }
 
-    const GLint sampler = glGetUniformLocation(program, "uTexture0");
-    const GLint has_texture = glGetUniformLocation(program, "uHasTexture0");
-    if (sampler < 0 || has_texture < 0) {
-        GLES_LOGE("NV2A GLES program lost its stage-0 sampler uniforms");
-        glDeleteProgram(program);
-        return 0;
+    GLint samplers[HLE_FF_STAGES];
+    GLint has_textures[HLE_FF_STAGES];
+    char uniform_name[32];
+    for (unsigned stage = 0; stage < HLE_FF_STAGES; stage++) {
+        snprintf(uniform_name, sizeof(uniform_name), "uTexture%u", stage);
+        samplers[stage] = glGetUniformLocation(program, uniform_name);
+        snprintf(uniform_name, sizeof(uniform_name), "uHasTexture%u", stage);
+        has_textures[stage] = glGetUniformLocation(program, uniform_name);
+        if (samplers[stage] < 0 || has_textures[stage] < 0) {
+            GLES_LOGE("NV2A GLES program lost stage-%u sampler uniforms", stage);
+            glDeleteProgram(program);
+            return 0;
+        }
     }
 
     HleGlesVshProgram *slot = &g_vsh_programs[g_vsh_program_next++ %
                                                HLE_GLES_MAX_VSH_PROGRAMS];
     if (slot->alive && slot->program) glDeleteProgram(slot->program);
     *slot = (HleGlesVshProgram){ .alive = true, .hash = hash, .key = *key,
-                                 .program = program, .tex0_loc = sampler,
-                                 .has_tex0_loc = has_texture };
-    *tex0_loc = sampler;
-    *has_tex0_loc = has_texture;
+                                 .program = program };
+    memcpy(slot->tex_loc, samplers, sizeof(samplers));
+    memcpy(slot->has_tex_loc, has_textures, sizeof(has_textures));
+    memcpy(tex_loc, samplers, sizeof(samplers));
+    memcpy(has_tex_loc, has_textures, sizeof(has_textures));
     GLES_LOGI("compiled NV2A GLES vertex program %016llx (slots %u, in=%04x int=%04x cmp=%04x)",
               (unsigned long long)hash, nslots, key->in_mask, key->int_mask, key->cmp_mask);
     return program;
@@ -725,7 +746,7 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
 {
     if (!draw || !draw->count || draw->count > (1u << 20) || !draw->vsh ||
         draw->guest_vb || !draw->nbind || draw->nbind > HLE_DRAW_MAX_BIND ||
-        draw->tex[1] || draw->tex[2] || draw->tex[3] || !g_draw_state_valid) {
+        !g_draw_state_valid) {
         static unsigned logged;
         if (logged++ < 12 && draw) {
             GLES_LOGI("VSH draw unsupported: count=%u vsh=%016llx guest=%08x tex=%u/%u/%u/%u "
@@ -889,23 +910,26 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
     glBufferData(GL_UNIFORM_BUFFER, sizeof(push_std140), &push_std140, GL_STREAM_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 1, g_vsh_push_ubo);
 
-    GLint tex0_loc = -1, has_tex0_loc = -1;
+    GLint tex_loc[HLE_FF_STAGES], has_tex_loc[HLE_FF_STAGES];
     GLuint gl_program = vsh_program_get(draw->vsh, &key, program->tokens, program->nslots,
-                                        &tex0_loc, &has_tex0_loc);
+                                        tex_loc, has_tex_loc);
     if (!gl_program) return true;
     glUseProgram(gl_program);
-    glUniform1i(tex0_loc, 0);
-    const GLuint texture = draw->tex[0] ? texture_handle(draw->tex[0], NULL) : 0;
-    glUniform1i(has_tex0_loc, texture ? 1 : 0);
-    if (texture) {
-        glActiveTexture(GL_TEXTURE0);
+    for (unsigned stage = 0; stage < HLE_FF_STAGES; stage++) {
+        const GLuint texture = draw->tex[stage]
+            ? texture_handle(draw->tex[stage], NULL) : 0;
+        glUniform1i(tex_loc[stage], (GLint)stage);
+        glUniform1i(has_tex_loc[stage], texture ? 1 : 0);
+        glActiveTexture(GL_TEXTURE0 + stage);
         glBindTexture(GL_TEXTURE_2D, texture);
-        glBindSampler(0, g_draw_sampler);
-        uint32_t levels = 1;
-        (void)texture_handle(draw->tex[0], &levels);
-        sampler_apply(g_draw_state.tss[0], levels);
-    } else {
-        glBindSampler(0, 0);
+        if (texture) {
+            uint32_t levels = 1;
+            (void)texture_handle(draw->tex[stage], &levels);
+            glBindSampler(stage, g_vsh_samplers[stage]);
+            sampler_apply(g_vsh_samplers[stage], g_draw_state.tss[stage], levels);
+        } else {
+            glBindSampler(stage, 0);
+        }
     }
 
     if (g_bound_ds && g_draw_state.rs[143] != 0) {
@@ -931,9 +955,9 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
     }
     g_draw_count++;
     if (g_draw_count <= 8) {
-        GLES_LOGI("NV2A VSH draw %llu executed: hash=%016llx count=%u texture=%u",
+        GLES_LOGI("NV2A VSH draw %llu executed: hash=%016llx count=%u textures=%u/%u/%u/%u",
                   (unsigned long long)g_draw_count, (unsigned long long)draw->vsh,
-                  draw->count, draw->tex[0]);
+                  draw->count, draw->tex[0], draw->tex[1], draw->tex[2], draw->tex[3]);
     }
     return true;
 }
