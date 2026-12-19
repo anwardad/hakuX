@@ -61,6 +61,34 @@ typedef struct HleGlesAttrib {
     uint32_t bytes;
 } HleGlesAttrib;
 
+/* Same members as HleFfPush, repacked for a std140 uniform block.
+ * bumpl[] and psc[] are uint arrays and therefore require 16-byte std140
+ * strides, unlike their tightly packed std430/Vulkan representation. */
+typedef struct HleGlesPushStd140 {
+    float mvp[16];
+    float vp[2];
+    uint32_t bump3[2];
+    uint32_t tex[4];
+    uint32_t tfactor;
+    uint32_t _pad0[3];
+    uint32_t bumpl[3][4];
+    float alpha_ref;
+    uint32_t flags;
+    float zscale;
+    uint32_t fog_color;
+    float fog[4];
+    uint32_t psc[20][4];
+    float scr[4];
+    uint32_t bump[4];
+} HleGlesPushStd140;
+
+_Static_assert(offsetof(HleGlesPushStd140, bumpl) == 112, "std140 bumpl offset");
+_Static_assert(offsetof(HleGlesPushStd140, alpha_ref) == 160, "std140 alpha_ref offset");
+_Static_assert(offsetof(HleGlesPushStd140, psc) == 192, "std140 psc offset");
+_Static_assert(offsetof(HleGlesPushStd140, scr) == 512, "std140 scr offset");
+_Static_assert(offsetof(HleGlesPushStd140, bump) == 528, "std140 bump offset");
+_Static_assert(sizeof(HleGlesPushStd140) == 544, "std140 push block size");
+
 static HleGlesTexture g_textures[HLE_GLES_MAX_TEXTURES];
 static HleGlesVsh g_vsh[HLE_GLES_MAX_VSH];
 static uint32_t g_vsh_count;
@@ -90,7 +118,7 @@ static GLint g_draw_use_texture_loc = -1;
 static GLint g_draw_mvp_loc = -1;
 static GLint g_draw_use_mvp_loc = -1;
 static GLuint g_vsh_constants_ubo;
-static GLuint g_vsh_push_ssbo;
+static GLuint g_vsh_push_ubo;
 
 static GLuint draw_shader(GLenum type, const char *source)
 {
@@ -203,8 +231,8 @@ bool hle_gles_commands_init(void)
     g_hle_glsl_zclamp = false;
     g_hle_glsl_zw = false;
     glGenBuffers(1, &g_vsh_constants_ubo);
-    glGenBuffers(1, &g_vsh_push_ssbo);
-    if (!g_vsh_constants_ubo || !g_vsh_push_ssbo) {
+    glGenBuffers(1, &g_vsh_push_ubo);
+    if (!g_vsh_constants_ubo || !g_vsh_push_ubo) {
         GLES_LOGE("could not create NV2A shader constant buffers");
         return false;
     }
@@ -549,9 +577,10 @@ static bool shader_make_es(const HleVshKey *key, const uint32_t *tokens,
         GLES_LOGE("NV2A vertex shader constant block layout was not found");
         return false;
     }
-    if (!shader_replace(source, cap, "layout(set = 3, binding = 0, std430)",
-                        "layout(std430, binding = 1)")) {
-        GLES_LOGE("NV2A vertex shader push block layout was not found");
+    if (!shader_replace(source, cap,
+                        "layout(set = 3, binding = 0, std430) readonly buffer Push",
+                        "layout(std140, binding = 1) uniform Push")) {
+        GLES_LOGE("NV2A vertex shader push block declaration was not found");
         return false;
     }
     return true;
@@ -835,9 +864,30 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
     glBufferData(GL_UNIFORM_BUFFER, HLE_GLES_VSH_CONST_BYTES,
                  g_upload_map + draw->consts_off, GL_STREAM_DRAW);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, g_vsh_constants_ubo);
-    glBindBuffer(GL_SHADER_STORAGE_BUFFER, g_vsh_push_ssbo);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(push), &push, GL_STREAM_DRAW);
-    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, g_vsh_push_ssbo);
+    HleGlesPushStd140 push_std140;
+    memset(&push_std140, 0, sizeof(push_std140));
+    memcpy(push_std140.mvp, push.mvp, sizeof(push.mvp));
+    memcpy(push_std140.vp, push.vp, sizeof(push.vp));
+    memcpy(push_std140.bump3, push.bump3, sizeof(push.bump3));
+    memcpy(push_std140.tex, push.tex, sizeof(push.tex));
+    push_std140.tfactor = push.tfactor;
+    for (unsigned i = 0; i < ARRAY_SIZE(push.bumpl); i++) {
+        push_std140.bumpl[i][0] = push.bumpl[i];
+    }
+    push_std140.alpha_ref = push.alpha_ref;
+    push_std140.flags = push.flags;
+    push_std140.zscale = push.zscale;
+    push_std140.fog_color = push.fog_color;
+    memcpy(push_std140.fog, push.fog, sizeof(push.fog));
+    for (unsigned i = 0; i < ARRAY_SIZE(push.psc); i++) {
+        push_std140.psc[i][0] = push.psc[i];
+    }
+    memcpy(push_std140.scr, push.scr, sizeof(push.scr));
+    memcpy(push_std140.bump, push.bump, sizeof(push.bump));
+
+    glBindBuffer(GL_UNIFORM_BUFFER, g_vsh_push_ubo);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(push_std140), &push_std140, GL_STREAM_DRAW);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 1, g_vsh_push_ubo);
 
     GLint tex0_loc = -1, has_tex0_loc = -1;
     GLuint gl_program = vsh_program_get(draw->vsh, &key, program->tokens, program->nslots,
