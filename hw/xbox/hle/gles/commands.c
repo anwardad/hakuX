@@ -195,7 +195,7 @@ static bool command_draw_basic(const HleCmdDraw *draw)
 {
     if (!draw || !draw->count || draw->count > (1u << 20) ||
         draw->vsh || (g_draw_state_valid && g_draw_state.psh) ||
-        draw->guest_vb ||
+        draw->guest_vb || draw->tex[0] || draw->tex[1] || draw->tex[2] || draw->tex[3] ||
         !draw->nbind || draw->nbind > HLE_DRAW_MAX_BIND) {
         static bool logged;
         if (!logged) {
