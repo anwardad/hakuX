@@ -1,5 +1,5 @@
 
-name: hakuX Android APK Builder
+name: hakuX Android APK Builder (HWCAP fix)
 
 on:
   workflow_dispatch:
