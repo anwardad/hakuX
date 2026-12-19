@@ -3,6 +3,9 @@ name: hakuX Android APK Builder
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - mali-g71-compat
 
 permissions:
   contents: read
