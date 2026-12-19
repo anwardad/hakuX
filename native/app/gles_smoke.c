@@ -1,5 +1,7 @@
 #include "native/app/gles_smoke.h"
 #include "native/app/app.h"
+#include "hw/xbox/hle/gles/surface.h"
+#include "hw/xbox/hle/tex/xdk.h"
 
 #include <GLES3/gl3.h>
 #include <stddef.h>
@@ -65,12 +67,6 @@ bool nc_gles_smoke_init(void)
          1.0f,  1.0f, 1.0f, 1.0f,
     };
 
-    /* Four distinct texels make orientation and sampling visible. */
-    static const GLubyte pixels[] = {
-        255,  48,  48, 255,   48, 255,  96, 255,
-         48, 112, 255, 255,  255, 224,  48, 255,
-    };
-
     GLuint vs = compile_shader(GL_VERTEX_SHADER, vertex_source);
     GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fragment_source);
     if (!vs || !fs) {
@@ -119,15 +115,44 @@ bool nc_gles_smoke_init(void)
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat),
                           (const void *)(2 * sizeof(GLfloat)));
 
-    glGenTextures(1, &g_texture);
+    /* Exercise the same surface descriptor and clear path the Xbox backend
+     * will consume; this target is sampled by the full-screen smoke quad. */
+    if (!hle_gles_surface_init()) {
+        nc_log("hakuX-app", "GLES smoke: render-target manager initialization failed");
+        return false;
+    }
+    const HleSurfDesc target = {
+        .id = 1, .xfmt = HLE_XFMT_A8R8G8B8, .w = 2, .h = 2, .levels = 1, .faces = 1
+    };
+    if (!hle_gles_surface_define(&target) || !hle_gles_surface_bind(1, 0)) {
+        nc_log("hakuX-app", "GLES smoke: Xbox-format render target creation failed");
+        return false;
+    }
+    const HleRect top_left = { 0, 0, 1, 1 };
+    const HleRect top_right = { 1, 0, 2, 1 };
+    const HleRect bottom_left = { 0, 1, 1, 2 };
+    const HleRect bottom_right = { 1, 1, 2, 2 };
+    HleCmdClear clear = { .flags = HLE_CLEAR_TARGET, .z = 1.0f, .nrects = 1 };
+    clear.rect[0] = top_left;
+    clear.color = 0xFF3070FFu;
+    if (!hle_gles_surface_clear(&clear)) return false;
+    clear.rect[0] = top_right;
+    clear.color = 0xFFFFE030u;
+    if (!hle_gles_surface_clear(&clear)) return false;
+    clear.rect[0] = bottom_left;
+    clear.color = 0xFFFF3030u;
+    if (!hle_gles_surface_clear(&clear)) return false;
+    clear.rect[0] = bottom_right;
+    clear.color = 0xFF30FF60u;
+    if (!hle_gles_surface_clear(&clear)) return false;
+    g_texture = hle_gles_surface_texture(1);
+    if (!g_texture) {
+        nc_log("hakuX-app", "GLES smoke: render-target texture was not created");
+        return false;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g_texture);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 
     glUseProgram(g_program);
     glUniform1i(g_sampler, 0);
@@ -141,7 +166,7 @@ bool nc_gles_smoke_init(void)
     }
 
     g_ready = true;
-    nc_log("hakuX-app", "GLES smoke: GLSL ES 3.20 shader, texture and vertex input ready");
+    nc_log("hakuX-app", "GLES smoke: GLSL ES 3.20, Xbox RGBA8 target FBO, scissored clears and texture sampling ready");
     return true;
 }
 

@@ -39,6 +39,7 @@ add_library(hakux_hle STATIC
   ${NC_HLE}/front/arena.c
   ${NC_HLE}/front/fe.c
   ${NC_HLE}/front/ring.c
+  ${NC_HLE}/gles/surface.c
   ${NC_HLE}/mem/barrier.c
   ${NC_HLE}/mem/guestmem.c
   ${NC_HLE}/mem/pageuse.c
@@ -87,7 +88,7 @@ target_include_directories(hakux_hle PRIVATE "${HAKUX_FEX_DIR}/External/xxhash")
 target_compile_definitions(hakux_hle PUBLIC CONFIG_VULKAN=1 HAKUX_HLE_GPU=1 HAKUX_NATIVE_CORE=1)
 target_compile_options(hakux_hle PRIVATE -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare)
 target_link_libraries(hakux_hle PUBLIC nc_glib nc_volk nc_spirv_reflect glslang SPIRV
-                      glslang-default-resource-limits android log)
+                      glslang-default-resource-limits GLESv3 android log)
 
 # The MCPX APU: xemu's device (hw/xbox/mcpx/apu) ported onto the core's own
 # services (native/dev/apu/apu_base.h).
