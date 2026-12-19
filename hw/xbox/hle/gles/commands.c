@@ -174,8 +174,8 @@ static bool command_draw_basic(const HleCmdDraw *draw)
         static bool logged;
         if (!logged) {
             logged = true;
-            GLES_LOGI("draw skipped: current GLES slice supports untextured float-attribute "
-                      "non-indexed draws; shaders, textures and indexed draws remain pending");
+            GLES_LOGI("draw skipped: basic GLES slice supports only untextured float-attribute "
+                      "draws; Xbox shaders and texture sampling remain pending");
         }
         return true;
     }
@@ -212,11 +212,35 @@ static bool command_draw_basic(const HleCmdDraw *draw)
         if (end > required[binding]) required[binding] = end;
     }
 
+    /* The command's count is an index count for indexed draws, not a vertex
+     * count. The frontend has rebased the 16-bit indices to the lowest
+     * referenced vertex, so the highest index determines the copied range. */
+    uint32_t vertex_count = draw->count;
+    uint64_t index_bytes = 0;
+    const uint16_t *indices = NULL;
+    if (draw->ib_off != UINT32_MAX) {
+        index_bytes = (uint64_t)draw->count * sizeof(uint16_t);
+        const uint64_t index_off = draw->ib_off;
+        if ((draw->ib_off & 1u) || index_off > HLE_GLES_UPLOAD_BYTES ||
+            index_bytes > HLE_GLES_UPLOAD_BYTES - index_off) {
+            GLES_LOGE("draw skipped: invalid 16-bit index range");
+            return true;
+        }
+        indices = (const uint16_t *)(const void *)(g_upload_map + index_off);
+        uint32_t max_index = 0;
+        for (uint32_t i = 0; i < draw->count; i++) {
+            const uint16_t index = hle_lduw_le(g_upload_map + index_off + i * sizeof(uint16_t));
+            if (index > max_index) max_index = index;
+        }
+        vertex_count = max_index + 1;
+    }
+    if (!vertex_count) return true;
+
     uint32_t strides[HLE_DRAW_MAX_BIND] = {0};
     glBindVertexArray(g_draw_vao);
     for (unsigned b = 0; b < draw->nbind; b++) {
         const uint32_t stride = draw->bind_stride[b] ? draw->bind_stride[b] : required[b];
-        const uint64_t bytes = (uint64_t)(draw->count - 1) * stride + required[b];
+        const uint64_t bytes = (uint64_t)(vertex_count - 1) * stride + required[b];
         const uint64_t off = draw->bind_off[b];
         if (!stride || bytes > HLE_GLES_UPLOAD_BYTES || off > HLE_GLES_UPLOAD_BYTES ||
             bytes > HLE_GLES_UPLOAD_BYTES - off || required[b] > stride) {
@@ -228,17 +252,10 @@ static bool command_draw_basic(const HleCmdDraw *draw)
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, g_upload_map + off, GL_STREAM_DRAW);
     }
 
-    if (draw->ib_off != UINT32_MAX) {
-        const uint64_t index_bytes = (uint64_t)draw->count * sizeof(uint16_t);
-        const uint64_t index_off = draw->ib_off;
-        if ((draw->ib_off & 1u) || index_off > HLE_GLES_UPLOAD_BYTES ||
-            index_bytes > HLE_GLES_UPLOAD_BYTES - index_off) {
-            GLES_LOGE("draw skipped: invalid 16-bit index range");
-            return true;
-        }
+    if (indices) {
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_draw_ibo);
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)index_bytes,
-                     g_upload_map + index_off, GL_STREAM_DRAW);
+                     indices, GL_STREAM_DRAW);
     }
 
     for (unsigned loc = 0; loc < HLE_DRAW_ATTRS; loc++) {
