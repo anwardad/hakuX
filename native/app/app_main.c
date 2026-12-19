@@ -31,6 +31,7 @@
 #include "native/hle/hle_native.h"
 
 #include <SDL3/SDL.h>
+#include <GLES3/gl3.h>
 #include <SDL3/SDL_main.h>
 #include <fcntl.h>
 #include <jni.h>
