@@ -438,11 +438,16 @@ static bool command_draw_basic(const HleCmdDraw *draw)
         draw->vsh || (g_draw_state_valid && g_draw_state.psh) ||
         draw->guest_vb || draw->tex[1] || draw->tex[2] || draw->tex[3] ||
         !draw->nbind || draw->nbind > HLE_DRAW_MAX_BIND) {
-        static bool logged;
-        if (!logged) {
-            logged = true;
-            GLES_LOGI("draw skipped: basic GLES slice supports fixed-function, arena-backed "
-                      "float position, diffuse color and stage-0 texture draws only");
+        static unsigned logged;
+        if (logged < 16 && draw) {
+            logged++;
+            GLES_LOGI("draw reject %u: count=%u prim=%u vsh=%016llx psh=%u state=%u "
+                      "guest_vb=%08x tex=%u/%u/%u/%u nbind=%u fvf=%08x attr0=%08x "
+                      "attr2=%08x attr4=%08x",
+                      logged, draw->count, draw->prim, (unsigned long long)draw->vsh,
+                      g_draw_state_valid ? g_draw_state.psh : 0, g_draw_state_valid,
+                      draw->guest_vb, draw->tex[0], draw->tex[1], draw->tex[2], draw->tex[3],
+                      draw->nbind, draw->fvf, draw->attr[0], draw->attr[2], draw->attr[4]);
         }
         return true;
     }
@@ -716,6 +721,13 @@ bool hle_gles_commands_pump(uint32_t *processed)
         case HLE_OP_STATE:
             g_draw_state = *(const HleCmdState *)payload;
             g_draw_state_valid = true;
+            if (g_draw_state.psh) {
+                static unsigned logged_psh;
+                if (logged_psh < 8) {
+                    logged_psh++;
+                    GLES_LOGI("pixel shader state %u active: psh=%u", logged_psh, g_draw_state.psh);
+                }
+            }
             break;
         case HLE_OP_STATE_PART: {
             const HleCmdStatePart *part = payload;
@@ -744,11 +756,28 @@ bool hle_gles_commands_pump(uint32_t *processed)
             g_last_swap = c->swap_id;
             g_front_surface = c->surf;
             g_swap_count++;
+            if (g_swap_count <= 12) {
+                uint32_t w = 0, hgt = 0;
+                hle_gles_surface_size(c->surf, &w, &hgt);
+                GLES_LOGI("swap %u: surface=%u texture=%u size=%ux%u",
+                          c->swap_id, c->surf, hle_gles_surface_texture(c->surf), w, hgt);
+            }
             if (g_backend_active && c->value) hle_tl_gles_complete(c->value);
             break;
         }
         /* Not implemented in the first command slice. Leave the commands
          * consumed and report the first occurrence, so the ring cannot jam. */
+        case HLE_OP_VSH: {
+            const HleCmdVsh *vsh = payload;
+            static unsigned logged_vsh;
+            if (logged_vsh < 16) {
+                logged_vsh++;
+                GLES_LOGI("VSH command %u: hash=%016llx slots=%u payload=%u bytes",
+                          logged_vsh, (unsigned long long)vsh->hash, vsh->nslots,
+                          len >= sizeof(*vsh) ? len - (uint32_t)sizeof(*vsh) : 0);
+            }
+            break;
+        }
         case HLE_OP_READBACK: {
             const HleCmdReadback *rb = payload;
             /* Readback pixels are not implemented yet, but complete its
