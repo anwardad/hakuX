@@ -298,11 +298,11 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
      * one slice); a volume's levels are depth slices (3D swizzle, or DXT
      * blocks in groups of four slices), depth halving per level */
     bool vol = d.kind == HLE_RK_VOLUME;
-    bool dxtd = (fi->flags & HLE_FI_DXT) && (vol || !g_hvk.caps.bc);
+    bool dxtd = (fi->flags & HLE_FI_DXT) && (vol || !g_hle_gpu_caps.texture_compression_bc);
     /* A4R4G4B4 on a GPU without the 4444 formats: A8R8G8B8 as well (expand_4444),
      * a linear texture a linear one */
     bool x4444 = (d.fmt == HLE_XFMT_A4R4G4B4 || d.fmt == HLE_XFMT_LIN_A4R4G4B4) &&
-                 !g_hvk.caps.x4444;
+                 !g_hle_gpu_caps.texture_format_4444;
     uint32_t oxfmt = p8 || dxtd ? HLE_XFMT_A8R8G8B8 :
                      x4444 ? (d.fmt == HLE_XFMT_LIN_A4R4G4B4 ? HLE_XFMT_LIN_A8R8G8B8
                                                             : HLE_XFMT_A8R8G8B8) : d.fmt;

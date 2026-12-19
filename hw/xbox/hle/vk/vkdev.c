@@ -8,6 +8,7 @@
 #include "hw/xbox/hle/vk/vkdev.h"
 #include "hw/xbox/hle/shader/glsl_compile.h"
 #include "hw/xbox/hle/vk/back.h"
+#include "hw/xbox/hle/gpu/backend.h"
 #include "hw/xbox/hle/vk/batch.h"
 #include "hw/xbox/hle/vk/compat.h"
 #include "hw/xbox/hle/vk/quirks.h"
@@ -18,6 +19,7 @@
 #endif
 
 HleVk g_hvk;
+HleGpuCaps g_hle_gpu_caps;
 static HleMutex g_queue_lock;
 static bool g_ready;
 static bool g_lost;                     /* hle_vk_lose */
@@ -485,6 +487,10 @@ int hle_vk_init(void)
             c->bc &= (bp.optimalTilingFeatures & want) == want;
         }
     }
+    /* Publish only the format capabilities needed by the shared NV2A
+     * resource decoder; do not make that code depend on Vulkan's HleCaps. */
+    g_hle_gpu_caps.texture_compression_bc = c->bc;
+    g_hle_gpu_caps.texture_format_4444 = c->x4444;
     c->vids = e_vids && q_vids.vertexInputDynamicState;
     c->push = v->props.limits.maxPushConstantsSize >= HLE_PUSH_BYTES;
     c->push_desc = e_pd;

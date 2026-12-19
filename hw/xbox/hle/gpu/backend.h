@@ -8,6 +8,16 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Capabilities used by the backend-neutral NV2A resource producer. Each
+ * backend publishes the formats it can sample directly; the producer expands
+ * formats when a native representation is unavailable. */
+typedef struct HleGpuCaps {
+    bool texture_compression_bc; /* BC1/2/3 can be sampled as compressed textures */
+    bool texture_format_4444;    /* A4R4G4B4 can be sampled directly */
+} HleGpuCaps;
+
+extern HleGpuCaps g_hle_gpu_caps;
+
 /* Start the selected graphics backend, its resources and its command consumer.
  * 0 = ready; negative = the title must use LLE. The initial implementation
  * is Vulkan; future backends implement this same API without changing the
