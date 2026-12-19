@@ -10,6 +10,33 @@ if(NOT EXISTS "${HAKUX_FEX_DIR}/CMakeLists.txt")
     "(and its submodules, android/README.md), or set HAKUX_FEX_DIR")
 endif()
 
+# FEX's ID-register probing can SIGILL on Android kernels that do not expose
+# HWCAP_CPUID (notably older vendor kernels). Keep this compatibility change
+# in hakuX rather than modifying the FEX submodule's pinned upstream revision.
+set(HAKUX_FEX_HWCAP_PATCH "${CMAKE_CURRENT_LIST_DIR}/../patches/fex-arm64-hwcap-cpuid.patch")
+if(EXISTS "${HAKUX_FEX_HWCAP_PATCH}")
+  find_package(Git REQUIRED)
+  execute_process(
+    COMMAND "${GIT_EXECUTABLE}" -C "${HAKUX_FEX_DIR}" apply --reverse --check "${HAKUX_FEX_HWCAP_PATCH}"
+    RESULT_VARIABLE HAKUX_FEX_PATCH_ALREADY_APPLIED
+    OUTPUT_QUIET ERROR_QUIET
+  )
+  if(NOT HAKUX_FEX_PATCH_ALREADY_APPLIED EQUAL 0)
+    execute_process(
+      COMMAND "${GIT_EXECUTABLE}" -C "${HAKUX_FEX_DIR}" apply "${HAKUX_FEX_HWCAP_PATCH}"
+      RESULT_VARIABLE HAKUX_FEX_PATCH_RESULT
+      OUTPUT_VARIABLE HAKUX_FEX_PATCH_OUTPUT
+      ERROR_VARIABLE HAKUX_FEX_PATCH_ERROR
+    )
+    if(NOT HAKUX_FEX_PATCH_RESULT EQUAL 0)
+      message(FATAL_ERROR "Failed to apply hakuX FEX HWCAP fallback patch: ${HAKUX_FEX_PATCH_OUTPUT}${HAKUX_FEX_PATCH_ERROR}")
+    endif()
+    message(STATUS "Applied hakuX FEX ARM64 HWCAP fallback patch")
+  else()
+    message(STATUS "hakuX FEX ARM64 HWCAP fallback patch already applied")
+  endif()
+endif()
+
 # FEXCore only. No thunks, tests, FEXConfig, telemetry, glibc jemalloc,
 # vixl or LTO; FEX's own allocator (rpmalloc) stays on.
 set(ENABLE_FEX_ALLOCATOR        ON      CACHE BOOL   "" FORCE)
