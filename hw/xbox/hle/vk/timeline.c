@@ -39,6 +39,7 @@ static struct {
     int64_t gaps_log;
     HleMutex fence_lock;
     HleTlFence *fence_head, *fence_tail;
+    bool gles_soft;
 } g_tl;
 
 /* Landings in guest memory, each made once the GPU reaches its value and
@@ -240,6 +241,35 @@ static void publish(uint64_t v)
     }
 }
 
+/* GLES executes the current HLE command subset synchronously on the EGL
+ * context thread. Once a fence command is consumed, all arena data before
+ * that fence has already been copied into GL objects or issued in GL order. */
+int hle_tl_gles_init(void)
+{
+    if (g_tl.gles_soft) return 0;
+    g_tl.gles_soft = true;
+    g_tl.on_complete = NULL;
+    g_tl.submitted = 0;
+    g_tl.completed = 0;
+    g_tl.busy_since = 0;
+    g_land.n = 0;
+    g_land.landed = 0;
+    hle_mutex_init(&g_land.lock);
+    return 0;
+}
+
+void hle_tl_gles_complete(uint64_t value)
+{
+    if (!g_tl.gles_soft || !value) return;
+    uint64_t cur = hle_atomic_read(&g_tl.submitted);
+    while (value > cur) {
+        uint64_t prev = hle_atomic_cmpxchg(&g_tl.submitted, cur, value);
+        if (prev == cur) break;
+        cur = prev;
+    }
+    publish(value);
+}
+
 /* A wait that failed loses the device; the log has what it waited for and
  * where the timeline stood (the loss's message names the call alone) */
 static void wait_failed(VkResult r, const char *what, uint64_t value)
@@ -350,6 +380,10 @@ VkResult hle_tl_sem_wait(VkSemaphore sem, uint64_t value, uint64_t timeout_ns)
 
 int hle_tl_init(void (*on_complete)(uint64_t))
 {
+    if (g_tl.gles_soft) {
+        g_tl.on_complete = on_complete;
+        return 0;
+    }
     if (g_hvk.caps.timeline_sem) {
         VkSemaphoreTypeCreateInfo ti = {
             .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
@@ -472,6 +506,12 @@ void hle_tl_wait(uint64_t value)
         return;
     }
     uint32_t pa = hle_hitch_enter(HLE_ACT_GPU);
+    if (g_tl.gles_soft) {
+        const struct timespec nap = { 0, 500 * 1000 };
+        while (hle_tl_completed() < value) nanosleep(&nap, NULL);
+        hle_hitch_leave(pa);
+        return;
+    }
     if (!g_hvk.caps.timeline_sem) {
         const struct timespec nap = { 0, 500 * 1000 };
         while (hle_tl_completed() < value && !hle_vk_lost()) {

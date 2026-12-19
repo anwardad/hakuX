@@ -24,6 +24,9 @@ extern HleGpuCaps g_hle_gpu_caps;
  * NV2A command producer. */
 int hle_back_start(void);
 bool hle_back_running(void);
+/* Software completion for the experimental GLES command consumer. */
+int hle_tl_gles_init(void);
+void hle_tl_gles_complete(uint64_t value);
 void hle_back_kick(void);
 /* The guest blocks on the timeline: pending fence / kick boundaries are
  * submitted at once (vCPU thread). */

@@ -35,6 +35,9 @@ static HleGlesTexture g_textures[HLE_GLES_MAX_TEXTURES];
 static bool g_initialized;
 static uint32_t g_bound_rt;
 static uint32_t g_last_swap;
+static uint32_t g_front_surface;
+static uint64_t g_swap_count;
+static bool g_backend_active;
 static uint64_t g_total_commands;
 static uint64_t g_draw_count;
 static HleArena g_upload_alloc;
@@ -155,6 +158,32 @@ bool hle_gles_commands_init(void)
     g_initialized = true;
     GLES_LOGI("GLES command consumer ready (front-end ring, 32 MiB upload arena, context thread)");
     return true;
+}
+
+bool hle_gles_backend_init(void)
+{
+    if (!hle_gles_commands_init() || hle_tl_gles_init() != 0) {
+        GLES_LOGE("GLES game backend initialization failed");
+        return false;
+    }
+    g_backend_active = true;
+    GLES_LOGI("GLES game backend ready; Xbox HLE may start without Vulkan");
+    return true;
+}
+
+bool hle_gles_backend_active(void)
+{
+    return g_backend_active;
+}
+
+uint32_t hle_gles_backend_front_surface(void)
+{
+    return g_front_surface;
+}
+
+uint64_t hle_gles_backend_swap_count(void)
+{
+    return g_swap_count;
 }
 
 static bool command_device(const HleCmdDevice *c)
@@ -621,6 +650,7 @@ bool hle_gles_commands_pump(uint32_t *processed)
             const uint32_t id = ((const HleCmdObjDestroy *)payload)->id;
             texture_destroy(id);
             hle_gles_surface_destroy(id);
+            if (g_front_surface == id) g_front_surface = 0;
             break;
         }
         case HLE_OP_SET_RT: {
@@ -681,18 +711,30 @@ bool hle_gles_commands_pump(uint32_t *processed)
         case HLE_OP_DRAW:
             ok = command_draw_basic((const HleCmdDraw *)payload);
             break;
-        case HLE_OP_KICK:
+        case HLE_OP_KICK: {
+            const HleCmdFence *c = payload;
             glFlush();
+            if (g_backend_active && c->value) hle_tl_gles_complete(c->value);
             break;
+        }
         case HLE_OP_SWAP: {
             const HleCmdSwap *c = payload;
             glFinish();
             g_last_swap = c->swap_id;
+            g_front_surface = c->surf;
+            g_swap_count++;
+            if (g_backend_active && c->value) hle_tl_gles_complete(c->value);
             break;
         }
         /* Not implemented in the first command slice. Leave the commands
          * consumed and report the first occurrence, so the ring cannot jam. */
-        case HLE_OP_READBACK:
+        case HLE_OP_READBACK: {
+            const HleCmdReadback *rb = payload;
+            /* Readback pixels are not implemented yet, but complete its
+             * software fence so the Xbox CPU cannot wait forever. */
+            if (g_backend_active && rb->value) hle_tl_gles_complete(rb->value);
+            break;
+        }
         case HLE_OP_VSH:
         case HLE_OP_VIS_BEGIN:
         case HLE_OP_VIS_END:

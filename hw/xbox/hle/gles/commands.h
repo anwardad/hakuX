@@ -12,6 +12,11 @@
 #include <stdint.h>
 
 bool hle_gles_commands_init(void);
+/* Real-game mode: initialized on the EGL context thread before the Xbox core. */
+bool hle_gles_backend_init(void);
+bool hle_gles_backend_active(void);
+uint32_t hle_gles_backend_front_surface(void);
+uint64_t hle_gles_backend_swap_count(void);
 bool hle_gles_commands_pump(uint32_t *processed);
 
 #endif

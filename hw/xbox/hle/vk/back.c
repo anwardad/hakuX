@@ -17,6 +17,7 @@
 #include "hw/xbox/hle/mem/guestmem.h"
 #include "hw/xbox/hle/shader/glsl_compile.h"
 #include "hw/xbox/hle/vk/back_int.h"
+#include "hw/xbox/hle/gles/commands.h"
 #include "hw/xbox/hle/vk/batch.h"
 #include "hw/xbox/hle/vk/pcache.h"
 #include "hw/xbox/hle/vk/pipeasync.h"
@@ -2408,7 +2409,7 @@ static void cmd_zwrite(const HleCmdZWrite *c)
 
 uint64_t hle_back_swap_count(void)
 {
-    return g_back.st.swaps;
+    return hle_gles_backend_active() ? hle_gles_backend_swap_count() : g_back.st.swaps;
 }
 
 bool hle_back_capture_armed(void)
@@ -2666,6 +2667,9 @@ static void *render_thread(void *opaque)
 
 int hle_back_start(void)
 {
+    if (hle_gles_backend_active()) {
+        return 0;
+    }
     if (g_back.running) {
         return 0;
     }
@@ -2720,7 +2724,7 @@ int hle_back_start(void)
 
 bool hle_back_running(void)
 {
-    return g_back.running;
+    return g_back.running || hle_gles_backend_active();
 }
 
 /* A commit (hle_fe_commit, its ring publish before): the event only for a
@@ -2729,6 +2733,9 @@ bool hle_back_running(void)
  * (draining the ring, or waiting briefly on it). */
 void hle_back_kick(void)
 {
+    if (hle_gles_backend_active()) {
+        return; /* the window thread drains the GLES ring every refresh */
+    }
     if (g_back.running) {
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
         if (__atomic_load_n(&g_back.sleeping, __ATOMIC_SEQ_CST)) {
@@ -2739,6 +2746,9 @@ void hle_back_kick(void)
 
 void hle_back_urgent(void)
 {
+    if (hle_gles_backend_active()) {
+        return;
+    }
     if (g_back.running) {
         hle_atomic_set(&g_pend.urgent, 1);
 #if defined(__aarch64__)

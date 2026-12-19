@@ -12,5 +12,8 @@
 
 bool nc_gles_smoke_init(void);
 bool nc_gles_smoke_draw(int width, int height);
+/* Real Xbox HLE mode on the same EGL context. */
+bool nc_gles_game_init(void);
+bool nc_gles_game_draw(int width, int height);
 
 #endif

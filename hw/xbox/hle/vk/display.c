@@ -7,6 +7,7 @@
 #include "hw/xbox/hle/hle.h"
 #include "hw/xbox/hle/hitch.h"
 #include "hw/xbox/hle/vk/display.h"
+#include "hw/xbox/hle/gles/commands.h"
 #include "hw/xbox/hle/vk/back_int.h"
 
 #define T (g_hvk.t)
@@ -269,6 +270,7 @@ void hle_disp_on_complete(uint64_t completed)
 
 void hle_disp_present_late(bool on)
 {
+    if (hle_gles_backend_active()) return;
     hle_mutex_lock(&g_disp.lock);
     g_disp.present_late = on;
     g_disp.want = 0;
@@ -277,6 +279,7 @@ void hle_disp_present_late(bool on)
 
 bool hle_disp_present(uint32_t swap_id)
 {
+    if (hle_gles_backend_active()) return true;
     bool found = false;
     if (!g_disp.inited) {
         return false;

@@ -530,8 +530,12 @@ EXPORT int SDL_main(int argc, char *argv[])
     char renderer[PROP_VALUE_MAX] = "";
     hle_prop_get("debug.hakux.renderer", renderer);
     const bool gles_smoke = !strcmp(renderer, "gles-smoke");
+    const bool gles_game = !strcmp(renderer, "gles-game");
+    const bool gles_mode = gles_smoke || gles_game;
     if (gles_smoke) {
         nc_log("hakuX-app", "renderer: GLES smoke-test mode requested; Xbox HLE is not started");
+    } else if (gles_game) {
+        nc_log("hakuX-app", "renderer: experimental GLES game mode requested; Xbox HLE will use GLES");
     }
     setenv("HAKUX_HLE_MODE", "replace", 0);
     /* The HLE GPU's shader and pipeline caches beside the hard disk, in the
@@ -603,20 +607,20 @@ EXPORT int SDL_main(int argc, char *argv[])
      * surface of the window's ANativeWindow. The isolated GLES smoke test
      * asks SDL for an EGL/OpenGL ES context instead; it deliberately does
      * not boot the Xbox HLE until EGL lifecycle is verified on-device. */
-    if (gles_smoke) {
+    if (gles_mode) {
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
         SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     }
     SDL_Window *win = SDL_CreateWindow("hakuX", 0, 0,
-                                       SDL_WINDOW_FULLSCREEN | (gles_smoke ? SDL_WINDOW_OPENGL : 0));
+                                       SDL_WINDOW_FULLSCREEN | (gles_mode ? SDL_WINDOW_OPENGL : 0));
     if (!win) {
         nc_log("hakuX-app", "window: %s", SDL_GetError());
         return 1;
     }
     SDL_GLContext gl_context = NULL;
-    if (gles_smoke) {
+    if (gles_mode) {
         gl_context = SDL_GL_CreateContext(win);
         if (!gl_context || !SDL_GL_MakeCurrent(win, gl_context)) {
             nc_log("hakuX-app", "GLES smoke test: EGL context creation failed: %s", SDL_GetError());
@@ -629,8 +633,9 @@ EXPORT int SDL_main(int argc, char *argv[])
         const char *renderer_name = (const char *)glGetString(GL_RENDERER);
         nc_log("hakuX-app", "GLES smoke test: context ready; version=%s; renderer=%s",
                version ? version : "(unknown)", renderer_name ? renderer_name : "(unknown)");
-        if (!nc_gles_smoke_init()) {
-            nc_log("hakuX-app", "GLES smoke test: shader/texture initialization failed");
+        const bool gles_ready = gles_smoke ? nc_gles_smoke_init() : nc_gles_game_init();
+        if (!gles_ready) {
+            nc_log("hakuX-app", "GLES initialization failed");
             SDL_GL_DestroyContext(gl_context);
             SDL_DestroyWindow(win);
             SDL_Quit();
@@ -639,12 +644,14 @@ EXPORT int SDL_main(int argc, char *argv[])
         if (!SDL_GL_SetSwapInterval(1)) {
             nc_log("hakuX-app", "GLES smoke test: vsync unavailable: %s", SDL_GetError());
         }
-    } else {
-        if (!nc_present_init()) {
-            return 1;
+    }
+    if (!gles_smoke) {
+        if (!gles_game) {
+            if (!nc_present_init()) {
+                return 1;
+            }
+            nc_vsync_start();
         }
-        nc_vsync_start();
-
         install_fault_handler();
         pthread_attr_t attr;
         pthread_attr_init(&attr);
@@ -710,13 +717,15 @@ EXPORT int SDL_main(int argc, char *argv[])
          * it's gone */
         struct ANativeWindow *nw =
             SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
-        if (gles_smoke) {
+        if (gles_smoke || gles_game) {
             int pixel_w = 0, pixel_h = 0;
             SDL_GetWindowSizeInPixels(win, &pixel_w, &pixel_h);
-            if (!nc_gles_smoke_draw(pixel_w, pixel_h)) {
+            const bool drew = gles_smoke ? nc_gles_smoke_draw(pixel_w, pixel_h)
+                                         : nc_gles_game_draw(pixel_w, pixel_h);
+            if (!drew) {
                 static bool draw_error_logged;
                 if (!draw_error_logged) {
-                    nc_log("hakuX-app", "GLES smoke test: draw failed; stopping smoke loop");
+                    nc_log("hakuX-app", "GLES frame draw failed");
                     draw_error_logged = true;
                 }
                 SDL_Delay(16);

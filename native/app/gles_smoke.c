@@ -276,6 +276,123 @@ bool nc_gles_smoke_init(void)
     return true;
 }
 
+
+/* Presenter for real Xbox HLE frames. The command consumer owns the
+ * render-target textures; this only samples the surface selected by
+ * HLE_OP_SWAP into SDL's EGL window framebuffer. */
+static GLuint g_game_program;
+static GLuint g_game_vao;
+static GLuint g_game_vbo;
+static GLint g_game_sampler = -1;
+static bool g_game_ready;
+
+bool nc_gles_game_init(void)
+{
+    static const char vertex_source[] =
+        "#version 320 es\\n"
+        "precision highp float;\\n"
+        "layout(location=0) in vec2 a_position;\\n"
+        "layout(location=1) in vec2 a_uv;\\n"
+        "out vec2 v_uv;\\n"
+        "void main() { gl_Position = vec4(a_position, 0.0, 1.0); v_uv = a_uv; }\\n";
+    static const char fragment_source[] =
+        "#version 320 es\\n"
+        "precision highp float;\\n"
+        "in vec2 v_uv;\\n"
+        "uniform sampler2D u_texture;\\n"
+        "layout(location=0) out vec4 o_color;\\n"
+        "void main() { o_color = texture(u_texture, v_uv); }\\n";
+    static const GLfloat vertices[] = {
+        -1.0f, -1.0f, 0.0f, 0.0f,  1.0f, -1.0f, 1.0f, 0.0f,
+        -1.0f,  1.0f, 0.0f, 1.0f,  1.0f,  1.0f, 1.0f, 1.0f,
+    };
+
+    if (!hle_gles_backend_init()) {
+        nc_log("hakuX-app", "GLES game: Xbox HLE backend initialization failed");
+        return false;
+    }
+    GLuint vs = compile_shader(GL_VERTEX_SHADER, vertex_source);
+    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fragment_source);
+    if (!vs || !fs) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        return false;
+    }
+    g_game_program = glCreateProgram();
+    glAttachShader(g_game_program, vs);
+    glAttachShader(g_game_program, fs);
+    glLinkProgram(g_game_program);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint linked = GL_FALSE;
+    glGetProgramiv(g_game_program, GL_LINK_STATUS, &linked);
+    if (linked != GL_TRUE) {
+        char log[1024] = "";
+        glGetProgramInfoLog(g_game_program, sizeof(log), NULL, log);
+        nc_log("hakuX-app", "GLES game: presenter link failed: %s", log);
+        glDeleteProgram(g_game_program);
+        g_game_program = 0;
+        return false;
+    }
+    g_game_sampler = glGetUniformLocation(g_game_program, "u_texture");
+    glGenVertexArrays(1, &g_game_vao);
+    glBindVertexArray(g_game_vao);
+    glGenBuffers(1, &g_game_vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, g_game_vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), (const void *)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat),
+                          (const void *)(2 * sizeof(GLfloat)));
+    if (g_game_sampler < 0 || !g_game_vao || !g_game_vbo || glGetError() != GL_NO_ERROR) {
+        nc_log("hakuX-app", "GLES game: presenter resource initialization failed");
+        return false;
+    }
+    g_game_ready = true;
+    nc_log("hakuX-app", "GLES game: Xbox HLE command consumer and EGL presenter ready");
+    return true;
+}
+
+bool nc_gles_game_draw(int width, int height)
+{
+    if (!g_game_ready || width <= 0 || height <= 0) return false;
+
+    uint32_t processed = 0;
+    if (!hle_gles_commands_pump(&processed)) {
+        static bool logged;
+        if (!logged) {
+            logged = true;
+            nc_log("hakuX-app", "GLES game: HLE command pump reported an unsupported resource or GL error");
+        }
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, width, height);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    const uint32_t surface = hle_gles_backend_front_surface();
+    const GLuint texture = hle_gles_surface_texture(surface);
+    if (texture) {
+        glUseProgram(g_game_program);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glUniform1i(g_game_sampler, 0);
+        glBindVertexArray(g_game_vao);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    const GLenum error = glGetError();
+    if (error != GL_NO_ERROR) {
+        nc_log("hakuX-app", "GLES game: present GL error 0x%04x (surface %u)", error, surface);
+        return false;
+    }
+    return true;
+}
+
 bool nc_gles_smoke_draw(int width, int height)
 {
     if (!g_ready || width <= 0 || height <= 0) {
