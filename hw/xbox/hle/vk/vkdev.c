@@ -445,7 +445,7 @@ int hle_vk_init(void)
     c->wide_lines = q.features.wideLines;
     need(c, q.features.largePoints, "largePoints");
     c->depth_clamp = q.features.depthClamp;
-    need(c, ok_tl, "timelineSemaphore");
+    c->timeline_sem = ok_tl;
     /* the bindless set: its arrays indexed nonuniformEXT, written while bound */
     c->bindless = ok_rda && ok_pb && ok_uab && ok_nui &&
                   l_img >= 3 * HLE_MAX_IMAGES && l_set_img >= 3 * HLE_MAX_IMAGES &&
@@ -582,7 +582,7 @@ int hle_vk_init(void)
         .shaderDemoteToHelperInvocation = q13.shaderDemoteToHelperInvocation };
     VkPhysicalDeviceVulkan12Features f12 = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13,
-        .timelineSemaphore = VK_TRUE, .bufferDeviceAddress = c->bda,
+        .timelineSemaphore = c->timeline_sem, .bufferDeviceAddress = c->bda,
         .runtimeDescriptorArray = VK_TRUE, .descriptorBindingPartiallyBound = VK_TRUE,
         .descriptorBindingSampledImageUpdateAfterBind = VK_TRUE,
         .shaderSampledImageArrayNonUniformIndexing = VK_TRUE,
@@ -622,7 +622,7 @@ int hle_vk_init(void)
     f_vids.vertexInputDynamicState = VK_TRUE;
     tail = v13 ? (VkBaseOutStructure *)&f13 : (VkBaseOutStructure *)&f;
     if (!v13) {
-        chain(&tail, &f_tl);
+        if (c->timeline_sem) chain(&tail, &f_tl);
         if (c->bindless) chain(&tail, &f_di);
         if (c->bda) chain(&tail, &f_bda);
         if (c->host_query_reset) chain(&tail, &f_hqr);
@@ -646,7 +646,7 @@ int hle_vk_init(void)
     uint32_t nx = 0;
     if (!v13) {
         if (!v12) {                     /* core in 1.2 */
-            exts[nx++] = VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME;
+            if (c->timeline_sem) exts[nx++] = VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME;
             if (c->bindless) exts[nx++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME;
             if (c->bda) exts[nx++] = VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME;
             if (c->host_query_reset) exts[nx++] = VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME;
@@ -718,7 +718,7 @@ int hle_vk_init(void)
             VK_API_VERSION_PATCH(v->props.apiVersion), v->props.driverVersion,
             c->gpl, c->eds3, c->descriptor_buffer, c->maint5, c->sscaled,
             c->local_read, c->fbfetch, c->cache_control, c->swapchain);
-    hle_log("hakuX-hle-back", "vk: bc=%d vids=%d push=%d push_desc=%d cbc=%d cbc_any=%d "
+    hle_log("hakuX-hle-back", "vk: timeline_sem=%d bc=%d vids=%d push=%d push_desc=%d cbc=%d cbc_any=%d "
             "x4444=%d d24s8=%d bda=%d ahb=%d vk13=%d dyn_render=%d sync2=%d eds1=%d eds2=%d "
             "bindless=%d depth_clamp=%d (0: the substitute runs)", c->bc, c->vids, c->push,
             c->push_desc, c->cbc, c->cbc_any, c->x4444, c->d24s8, c->bda, c->ahb, c->vk13,
