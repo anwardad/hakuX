@@ -184,11 +184,30 @@ bool nc_gles_smoke_init(void)
     draw->bind_stride[0] = sizeof(SmokeVertex);
     draw->attr[0] = (4u << 4 | HLE_VAT_F);
     draw->attr[2] = (4u << 4 | HLE_VAT_F) | (16u << 16);
+
+    static const uint16_t triangle_indices[3] = { 0, 1, 2 };
+    const uint32_t index_off = hle_arena_alloc(g_hle_gpu_mem.upload_alloc,
+                                                sizeof(triangle_indices), 2, 0);
+    if (index_off == HLE_ARENA_FULL) {
+        nc_log("hakuX-app", "GLES smoke: index upload allocation failed");
+        return false;
+    }
+    memcpy(g_hle_gpu_mem.upload_map + index_off, triangle_indices, sizeof(triangle_indices));
+    HleCmdDraw *indexed = hle_fe_begin(HLE_OP_DRAW, sizeof(*indexed));
+    indexed->prim = 3;
+    indexed->count = 3;
+    indexed->ib_off = index_off;
+    indexed->fvf = HLE_FVF_XYZRHW | HLE_FVF_DIFFUSE;
+    indexed->nbind = 1;
+    indexed->bind_off[0] = vertex_off;
+    indexed->bind_stride[0] = sizeof(SmokeVertex);
+    indexed->attr[0] = (4u << 4 | HLE_VAT_F);
+    indexed->attr[2] = (4u << 4 | HLE_VAT_F) | (16u << 16);
     hle_fe_commit();
 
     uint32_t processed = 0;
-    if (!hle_gles_commands_pump(&processed) || processed != 7) {
-        nc_log("hakuX-app", "GLES smoke: expected 7 HLE commands, processed %u", processed);
+    if (!hle_gles_commands_pump(&processed) || processed != 8) {
+        nc_log("hakuX-app", "GLES smoke: expected 8 HLE commands, processed %u", processed);
         return false;
     }
     g_texture = hle_gles_surface_texture(1);
@@ -212,7 +231,7 @@ bool nc_gles_smoke_init(void)
     }
 
     g_ready = true;
-    nc_log("hakuX-app", "GLES smoke: GLES 3.2, HLE ring, Xbox RGBA8 FBO, clears, float vertex input and draw ready");
+    nc_log("hakuX-app", "GLES smoke: GLES 3.2, HLE ring, Xbox RGBA8 FBO, clears, float vertex input, array and indexed draws ready");
     return true;
 }
 

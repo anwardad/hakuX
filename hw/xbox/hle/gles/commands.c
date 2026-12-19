@@ -34,6 +34,7 @@ static bool g_draw_state_valid;
 static GLuint g_draw_program;
 static GLuint g_draw_vao;
 static GLuint g_draw_vbo[HLE_DRAW_MAX_BIND];
+static GLuint g_draw_ibo;
 
 static GLuint draw_shader(GLenum type, const char *source)
 {
@@ -57,18 +58,18 @@ static GLuint draw_shader(GLenum type, const char *source)
 static bool draw_program_init(void)
 {
     static const char vs_source[] =
-        "#version 320 es\\n"
-        "precision highp float;\\n"
-        "layout(location=0) in vec4 a_position;\\n"
-        "layout(location=2) in vec4 a_color;\\n"
-        "out vec4 v_color;\\n"
-        "void main() { gl_Position = a_position; v_color = a_color; }\\n";
+        "#version 320 es\n"
+        "precision highp float;\n"
+        "layout(location=0) in vec4 a_position;\n"
+        "layout(location=2) in vec4 a_color;\n"
+        "out vec4 v_color;\n"
+        "void main() { gl_Position = a_position; v_color = a_color; }\n";
     static const char fs_source[] =
-        "#version 320 es\\n"
-        "precision highp float;\\n"
-        "in vec4 v_color;\\n"
-        "layout(location=0) out vec4 o_color;\\n"
-        "void main() { o_color = v_color; }\\n";
+        "#version 320 es\n"
+        "precision highp float;\n"
+        "in vec4 v_color;\n"
+        "layout(location=0) out vec4 o_color;\n"
+        "void main() { o_color = v_color; }\n";
     GLuint vs = draw_shader(GL_VERTEX_SHADER, vs_source);
     GLuint fs = draw_shader(GL_FRAGMENT_SHADER, fs_source);
     if (!vs || !fs) {
@@ -95,7 +96,8 @@ static bool draw_program_init(void)
     }
     glGenVertexArrays(1, &g_draw_vao);
     glGenBuffers(HLE_DRAW_MAX_BIND, g_draw_vbo);
-    return g_draw_vao != 0;
+    glGenBuffers(1, &g_draw_ibo);
+    return g_draw_vao != 0 && g_draw_ibo != 0;
 }
 
 bool hle_gles_commands_init(void)
@@ -167,7 +169,7 @@ static bool command_draw_basic(const HleCmdDraw *draw)
 {
     if (!draw || !draw->count || draw->count > (1u << 20) ||
         draw->vsh || (g_draw_state_valid && g_draw_state.psh) ||
-        draw->guest_vb || draw->ib_off != UINT32_MAX ||
+        draw->guest_vb ||
         !draw->nbind || draw->nbind > HLE_DRAW_MAX_BIND) {
         static bool logged;
         if (!logged) {
@@ -210,18 +212,33 @@ static bool command_draw_basic(const HleCmdDraw *draw)
         if (end > required[binding]) required[binding] = end;
     }
 
+    uint32_t strides[HLE_DRAW_MAX_BIND] = {0};
     glBindVertexArray(g_draw_vao);
     for (unsigned b = 0; b < draw->nbind; b++) {
         const uint32_t stride = draw->bind_stride[b] ? draw->bind_stride[b] : required[b];
         const uint64_t bytes = (uint64_t)(draw->count - 1) * stride + required[b];
         const uint64_t off = draw->bind_off[b];
-        if (!stride || bytes > HLE_GLES_UPLOAD_BYTES || off + bytes > HLE_GLES_UPLOAD_BYTES ||
-            required[b] > stride) {
+        if (!stride || bytes > HLE_GLES_UPLOAD_BYTES || off > HLE_GLES_UPLOAD_BYTES ||
+            bytes > HLE_GLES_UPLOAD_BYTES - off || required[b] > stride) {
             GLES_LOGE("draw skipped: invalid vertex range for binding %u", b);
             return true;
         }
+        strides[b] = stride;
         glBindBuffer(GL_ARRAY_BUFFER, g_draw_vbo[b]);
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, g_upload_map + off, GL_STREAM_DRAW);
+    }
+
+    if (draw->ib_off != UINT32_MAX) {
+        const uint64_t index_bytes = (uint64_t)draw->count * sizeof(uint16_t);
+        const uint64_t index_off = draw->ib_off;
+        if ((draw->ib_off & 1u) || index_off > HLE_GLES_UPLOAD_BYTES ||
+            index_bytes > HLE_GLES_UPLOAD_BYTES - index_off) {
+            GLES_LOGE("draw skipped: invalid 16-bit index range");
+            return true;
+        }
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_draw_ibo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)index_bytes,
+                     g_upload_map + index_off, GL_STREAM_DRAW);
     }
 
     for (unsigned loc = 0; loc < HLE_DRAW_ATTRS; loc++) {
@@ -235,7 +252,7 @@ static bool command_draw_basic(const HleCmdDraw *draw)
         glBindBuffer(GL_ARRAY_BUFFER, g_draw_vbo[binding]);
         glEnableVertexAttribArray(loc);
         glVertexAttribPointer(loc, (GLint)hle_vat_count(fmt), GL_FLOAT, GL_FALSE,
-                              (GLsizei)draw->bind_stride[binding],
+                              (GLsizei)strides[binding],
                               (const void *)(uintptr_t)(a >> 16));
     }
     /* The basic shader has two inputs. An absent location must have the
@@ -249,16 +266,23 @@ static bool command_draw_basic(const HleCmdDraw *draw)
     glDisable(GL_STENCIL_TEST);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
-    glDrawArrays(topology, 0, (GLsizei)draw->count);
+    if (draw->ib_off == UINT32_MAX) {
+        glDrawArrays(topology, 0, (GLsizei)draw->count);
+    } else {
+        /* pbdraw.c rebases 16-bit indices to the lowest referenced vertex
+         * and copies that vertex range to each binding's start. */
+        glDrawElements(topology, (GLsizei)draw->count, GL_UNSIGNED_SHORT, NULL);
+    }
     const GLenum error = glGetError();
     if (error != GL_NO_ERROR) {
         GLES_LOGE("draw GL error 0x%04x (prim %u, count %u)", error, draw->prim, draw->count);
         return false;
     }
     g_draw_count++;
-    if (g_draw_count == 1) {
-        GLES_LOGI("first HLE draw executed (topology %u, %u vertices, %u bindings)",
-                  draw->prim, draw->count, draw->nbind);
+    if (g_draw_count <= 2) {
+        GLES_LOGI("HLE draw %llu executed (topology %u, %u elements, %s, %u bindings)",
+                  (unsigned long long)g_draw_count, draw->prim, draw->count,
+                  draw->ib_off == UINT32_MAX ? "arrays" : "indexed", draw->nbind);
     }
     return true;
 }
