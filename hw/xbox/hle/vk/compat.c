@@ -461,7 +461,7 @@ static VkResult VKAPI_CALL c_submit2(VkQueue q, uint32_t n, const VkSubmitInfo2 
             .pSignalSemaphoreValues = sv[i] };
         si[i] = (VkSubmitInfo){
             .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-            .pNext = (x->waitSemaphoreInfoCount || x->signalSemaphoreInfoCount) ? &ti[i] : NULL,
+            .pNext = (g_hvk.caps.timeline_sem && (x->waitSemaphoreInfoCount || x->signalSemaphoreInfoCount)) ? &ti[i] : NULL,
             .waitSemaphoreCount = x->waitSemaphoreInfoCount, .pWaitSemaphores = ws[i],
             .pWaitDstStageMask = wst[i],
             .commandBufferCount = x->commandBufferInfoCount, .pCommandBuffers = cbs[i],
