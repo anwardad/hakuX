@@ -1,4 +1,5 @@
 #include "native/app/gles_smoke.h"
+#include "native/app/app.h"
 
 #include <GLES3/gl3.h>
 #include <stddef.h>
@@ -31,7 +32,7 @@ static GLuint compile_shader(GLenum type, const char *source)
             GLsizei written = 0;
             glGetShaderInfoLog(shader, (GLsizei)sizeof(log), &written, log);
         }
-        fprintf(stderr, "hakuX GLES smoke: shader compile failed: %s\n", log);
+        nc_log("hakuX-app", "GLES smoke: shader compile failed: %s", log);
         glDeleteShader(shader);
         return 0;
     }
@@ -95,7 +96,7 @@ bool nc_gles_smoke_init(void)
             GLsizei written = 0;
             glGetProgramInfoLog(g_program, (GLsizei)sizeof(log), &written, log);
         }
-        fprintf(stderr, "hakuX GLES smoke: program link failed: %s\n", log);
+        nc_log("hakuX-app", "GLES smoke: program link failed: %s", log);
         glDeleteProgram(g_program);
         g_program = 0;
         return false;
@@ -103,7 +104,7 @@ bool nc_gles_smoke_init(void)
 
     g_sampler = glGetUniformLocation(g_program, "u_texture");
     if (g_sampler < 0) {
-        fprintf(stderr, "hakuX GLES smoke: sampler uniform not found\n");
+        nc_log("hakuX-app", "GLES smoke: sampler uniform not found");
         return false;
     }
 
@@ -135,12 +136,12 @@ bool nc_gles_smoke_init(void)
 
     const GLenum error = glGetError();
     if (error != GL_NO_ERROR) {
-        fprintf(stderr, "hakuX GLES smoke: initialization GL error 0x%04x\n", error);
+        nc_log("hakuX-app", "GLES smoke: initialization GL error 0x%04x", error);
         return false;
     }
 
     g_ready = true;
-    fprintf(stderr, "hakuX GLES smoke: GLSL ES 3.20 shader, texture and vertex input ready\n");
+    nc_log("hakuX-app", "GLES smoke: GLSL ES 3.20 shader, texture and vertex input ready");
     return true;
 }
 
@@ -160,7 +161,7 @@ bool nc_gles_smoke_draw(int width, int height)
 
     const GLenum error = glGetError();
     if (error != GL_NO_ERROR) {
-        fprintf(stderr, "hakuX GLES smoke: draw GL error 0x%04x\n", error);
+        nc_log("hakuX-app", "GLES smoke: draw GL error 0x%04x", error);
         return false;
     }
     return true;
