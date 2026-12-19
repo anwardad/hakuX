@@ -8,8 +8,10 @@
 #include "hw/xbox/hle/mem/guestmem.h"
 #include "hw/xbox/hle/uma/uma.h"
 #include "hw/xbox/hle/vk/guest_ram.h"
+#include "hw/xbox/hle/gpu/memory.h"
 
 HleVkGuestRam g_hram;
+HleGpuMemory g_hle_gpu_mem;
 HleVkArena g_harena;
 HleVkArena g_hland;
 bool g_hland_coherent;
@@ -82,6 +84,7 @@ int hle_vk_guest_ram_init(void)
     AHardwareBuffer *ahb = hle_uma_ahb();
     g_hram.size = hle_ram_size();
     g_hram.zero_copy = ahb && ((g_hvk.caps.bda && import(ahb, true)) || import(ahb, false));
+    g_hle_gpu_mem.guest_ram_zero_copy = g_hram.zero_copy;
     if (!g_hram.zero_copy) {
         hle_log("hakuX-hle-back", "guest RAM not imported (%s): copy fallback",
                 ahb ? "import failed" : "RAM is not an AHB");
@@ -118,11 +121,15 @@ int hle_vk_arena_init(uint32_t size)
     T.vkBindBufferMemory(g_hvk.dev, g_harena.buf, g_harena.mem, 0);
     T.vkMapMemory(g_hvk.dev, g_harena.mem, 0, size, 0, (void **)&g_harena.map);
     hle_arena_init(&g_harena.alloc, size);
+    g_hle_gpu_mem.upload_alloc = &g_harena.alloc;
+    g_hle_gpu_mem.upload_map = g_harena.map;
     return g_harena.map ? 0 : -1;
 }
 
 int hle_vk_land_init(uint32_t size)
 {
+    g_hle_gpu_mem.readback_alloc = NULL;
+    g_hle_gpu_mem.readback_map = NULL;
     /* with zero-copy RAM too: rows go straight to guest RAM, but a swizzled
      * target's texels are swizzled into it on the CPU (pb/pbdraw.c), read
      * here rather than from the write-combined arena */
@@ -162,6 +169,8 @@ int hle_vk_land_init(uint32_t size)
     g_hland.mem = mem;
     g_hland.map = map;
     hle_arena_init(&g_hland.alloc, size);
+    g_hle_gpu_mem.readback_alloc = &g_hland.alloc;
+    g_hle_gpu_mem.readback_map = g_hland.map;
     g_hland.buf = buf;                  /* last: the front reads it as "ready" */
     hle_log("hakuX-hle-back", "readback landing: %u MiB host-cached (type %d, %scoherent)",
             size >> 20, mt, g_hland_coherent ? "" : "not ");

@@ -12,7 +12,7 @@
 #include "hw/xbox/hle/tex/xdk_res.h"
 #include "hw/xbox/hle/tex/xg_swizzle.h"
 #include "hw/xbox/hle/gpu/backend.h"
-#include "hw/xbox/hle/vk/guest_ram.h"
+#include "hw/xbox/hle/gpu/memory.h"
 
 /* ---- arena ------------------------------------------------------------------- */
 
@@ -48,9 +48,9 @@ static uint32_t ring_alloc(HleArena *a, uint32_t len, uint32_t align)
 
 static uint32_t arena_alloc(uint32_t len, uint32_t align, uint8_t **ptr)
 {
-    uint32_t off = ring_alloc(&g_harena.alloc, len, align);
+    uint32_t off = ring_alloc(g_hle_gpu_mem.upload_alloc, len, align);
     if (off != HLE_ARENA_FULL) {
-        *ptr = g_harena.map + off;
+        *ptr = g_hle_gpu_mem.upload_map + off;
     }
     return off;
 }
@@ -532,7 +532,7 @@ void hle_res_upload(uint32_t id, uint32_t pa, uint32_t pitch, uint32_t n,
          * rows, as they are now, through the arena (allocated before the
          * command: a full arena kicks one) */
         uint32_t arena = 0;
-        if ((!g_hram.zero_copy || hle_barrier_contended(clo, chi - clo)) && chi > clo) {
+        if ((!g_hle_gpu_mem.guest_ram_zero_copy || hle_barrier_contended(clo, chi - clo)) && chi > clo) {
             uint8_t *dst;
             const uint8_t *src = hle_pa_ptr(clo, chi - clo);
             uint32_t off = src ? hle_draw_arena_alloc(chi - clo, &dst) : HLE_ARENA_FULL;
@@ -567,22 +567,22 @@ void hle_res_upload(uint32_t id, uint32_t pa, uint32_t pitch, uint32_t n,
 uint32_t hle_res_rb_fb(uint32_t len)
 {
     uint8_t *p;
-    if (g_hram.zero_copy || !len) {
+    if (g_hle_gpu_mem.guest_ram_zero_copy || !len) {
         return 0;
     }
-    if (!g_hland.buf) {
+    if (!g_hle_gpu_mem.readback_alloc) {
         uint32_t off = hle_draw_arena_alloc(len, &p);
         return off == HLE_ARENA_FULL ? 0 : off + 1;
     }
     /* the landing buffer (host-cached): its space is free again once the
      * GPU passes the value, after the landing read it */
-    uint32_t off = ring_alloc(&g_hland.alloc, len, 256);
+    uint32_t off = ring_alloc(g_hle_gpu_mem.readback_alloc, len, 256);
     return off == HLE_ARENA_FULL ? 0 : off + 1;
 }
 
 bool hle_res_ram_direct(void)
 {
-    return g_hram.zero_copy;
+    return g_hle_gpu_mem.guest_ram_zero_copy;
 }
 
 uint32_t hle_res_land_alloc(uint32_t len)
@@ -591,7 +591,7 @@ uint32_t hle_res_land_alloc(uint32_t len)
     if (!len) {
         return 0;
     }
-    const uint32_t off = g_hland.buf ? ring_alloc(&g_hland.alloc, len, 256) : hle_draw_arena_alloc(len, &p);
+    const uint32_t off = g_hle_gpu_mem.readback_alloc ? ring_alloc(g_hle_gpu_mem.readback_alloc, len, 256) : hle_draw_arena_alloc(len, &p);
     return off == HLE_ARENA_FULL ? 0 : off + 1;
 }
 

@@ -12,7 +12,7 @@
 #include "hw/xbox/hle/pb/pbstate.h"
 #include "hw/xbox/hle/gpu/backend.h"
 #include "hw/xbox/hle/gpu/display.h"
-#include "hw/xbox/hle/vk/guest_ram.h"
+#include "hw/xbox/hle/gpu/memory.h"
 #include "hw/xbox/hle/vk/quirks.h"
 #include "hw/xbox/hle/pb/pbres.h"
 #include "hw/xbox/hle/tex/xdk.h"
@@ -3303,7 +3303,7 @@ static bool vb_in_place(void)
 {
     static int on = -1;
     if (on < 0) {
-        on = g_hram.zero_copy && !getenv("HAKUX_HLE_VB_COPY");
+        on = g_hle_gpu_mem.guest_ram_zero_copy && !getenv("HAKUX_HLE_VB_COPY");
     }
     return on;
 }
