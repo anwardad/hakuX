@@ -13,6 +13,7 @@
 #include "hw/xbox/hle/gpu/memory.h"
 #include "hw/xbox/hle/gpu/backend.h"
 #include "hw/xbox/hle/shader/vattr.h"
+#include "hw/xbox/hle/shader/ff.h"
 #include "hw/xbox/hle/tex/xdk.h"
 
 #include <GLES3/gl3.h>
@@ -51,6 +52,8 @@ static GLuint g_draw_ibo;
 static GLuint g_draw_sampler;
 static GLint g_draw_sampler_loc = -1;
 static GLint g_draw_use_texture_loc = -1;
+static GLint g_draw_mvp_loc = -1;
+static GLint g_draw_use_mvp_loc = -1;
 
 static GLuint draw_shader(GLenum type, const char *source)
 {
@@ -76,12 +79,15 @@ static bool draw_program_init(void)
     static const char vs_source[] =
         "#version 320 es\n"
         "precision highp float;\n"
+        "uniform mat4 u_mvp;\n"
+        "uniform int u_use_mvp;\n"
         "layout(location=0) in vec4 a_position;\n"
         "layout(location=2) in vec4 a_color;\n"
         "layout(location=4) in vec4 a_texcoord0;\n"
         "out vec4 v_color;\n"
         "out vec2 v_uv;\n"
-        "void main() { gl_Position = a_position; v_color = a_color; v_uv = a_texcoord0.xy; }\n";
+        "void main() { gl_Position = u_use_mvp != 0 ? u_mvp * a_position : a_position; "
+        "v_color = a_color; v_uv = a_texcoord0.xy; }\n";
     static const char fs_source[] =
         "#version 320 es\n"
         "precision highp float;\n"
@@ -122,8 +128,11 @@ static bool draw_program_init(void)
     glGenSamplers(1, &g_draw_sampler);
     g_draw_sampler_loc = glGetUniformLocation(g_draw_program, "u_texture");
     g_draw_use_texture_loc = glGetUniformLocation(g_draw_program, "u_use_texture");
+    g_draw_mvp_loc = glGetUniformLocation(g_draw_program, "u_mvp");
+    g_draw_use_mvp_loc = glGetUniformLocation(g_draw_program, "u_use_mvp");
     return g_draw_vao != 0 && g_draw_ibo != 0 && g_draw_sampler != 0 &&
-           g_draw_sampler_loc >= 0 && g_draw_use_texture_loc >= 0;
+           g_draw_sampler_loc >= 0 && g_draw_use_texture_loc >= 0 &&
+           g_draw_mvp_loc >= 0 && g_draw_use_mvp_loc >= 0;
 }
 
 bool hle_gles_commands_init(void)
@@ -460,11 +469,21 @@ static bool command_draw_basic(const HleCmdDraw *draw)
     const uint8_t pos_fmt = draw->attr[0] & 0xFF;
     const uint8_t color_fmt = draw->attr[2] & 0xFF;
     const uint8_t tex_fmt = draw->attr[4] & 0xFF;
-    if (hle_vat_type(pos_fmt) != HLE_VAT_F || hle_vat_count(pos_fmt) != 4) {
+    const unsigned pos_count = hle_vat_count(pos_fmt);
+    if (hle_vat_type(pos_fmt) != HLE_VAT_F || (pos_count != 3 && pos_count != 4)) {
         static bool logged_position;
         if (!logged_position) {
             logged_position = true;
             GLES_LOGI("draw skipped: basic GLES path requires float4 position at location 0");
+        }
+        return true;
+    }
+    const bool use_mvp = (draw->fvf & HLE_FVF_XYZRHW) == 0;
+    if (use_mvp && !g_draw_state_valid) {
+        static bool logged_mvp;
+        if (!logged_mvp) {
+            logged_mvp = true;
+            GLES_LOGI("draw skipped: untransformed XYZ draw arrived before its HLE MVP state");
         }
         return true;
     }
@@ -584,6 +603,8 @@ static bool command_draw_basic(const HleCmdDraw *draw)
     glUseProgram(g_draw_program);
     glUniform1i(g_draw_sampler_loc, 0);
     glUniform1i(g_draw_use_texture_loc, textured ? 1 : 0);
+    glUniformMatrix4fv(g_draw_mvp_loc, 1, GL_FALSE, g_draw_state.mvp);
+    glUniform1i(g_draw_use_mvp_loc, use_mvp ? 1 : 0);
     if (textured) {
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, texture);
