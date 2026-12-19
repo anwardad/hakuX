@@ -19,6 +19,7 @@
  * per display refresh.
  */
 #include "native/app/app.h"
+#include "native/app/gles_smoke.h"
 #include "native/core/cheats.h"
 #include "native/core/core.h"
 #include "native/core/mods.h"
@@ -31,7 +32,6 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
-#include <GLES3/gl3.h>
 #include <fcntl.h>
 #include <jni.h>
 #include <pthread.h>
@@ -628,6 +628,13 @@ EXPORT int SDL_main(int argc, char *argv[])
         const char *renderer_name = (const char *)glGetString(GL_RENDERER);
         nc_log("hakuX-app", "GLES smoke test: context ready; version=%s; renderer=%s",
                version ? version : "(unknown)", renderer_name ? renderer_name : "(unknown)");
+        if (!nc_gles_smoke_init()) {
+            nc_log("hakuX-app", "GLES smoke test: shader/texture initialization failed");
+            SDL_GL_DestroyContext(gl_context);
+            SDL_DestroyWindow(win);
+            SDL_Quit();
+            return 1;
+        }
         if (!SDL_GL_SetSwapInterval(1)) {
             nc_log("hakuX-app", "GLES smoke test: vsync unavailable: %s", SDL_GetError());
         }
@@ -705,10 +712,16 @@ EXPORT int SDL_main(int argc, char *argv[])
         if (gles_smoke) {
             int pixel_w = 0, pixel_h = 0;
             SDL_GetWindowSizeInPixels(win, &pixel_w, &pixel_h);
-            glViewport(0, 0, pixel_w, pixel_h);
-            glClearColor(0.055f, 0.12f, 0.20f, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT);
-            SDL_GL_SwapWindow(win);
+            if (!nc_gles_smoke_draw(pixel_w, pixel_h)) {
+                static bool draw_error_logged;
+                if (!draw_error_logged) {
+                    nc_log("hakuX-app", "GLES smoke test: draw failed; stopping smoke loop");
+                    draw_error_logged = true;
+                }
+                SDL_Delay(16);
+            } else {
+                SDL_GL_SwapWindow(win);
+            }
         } else {
             if (!nc_present_frame(nw)) {
                 SDL_Delay(8);           /* nothing to wait for the panel on */
