@@ -265,7 +265,7 @@ static void *watch_thread(void *opaque)
                 continue;
             }
             VkResult fr = T.vkGetFenceStatus(g_hvk.dev, e->fence);
-            if (fr == VK_SUCCESS) {
+            if (fr != VK_NOT_READY) {
                 g_tl.fence_head = e->next;
                 if (!g_tl.fence_head) g_tl.fence_tail = NULL;
             }
