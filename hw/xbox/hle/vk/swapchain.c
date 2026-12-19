@@ -385,7 +385,8 @@ static bool init(void)
         { 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL } };
     VkDescriptorSetLayoutCreateInfo dci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = b };
-    if (T.vkCreateSemaphore(g_hvk.dev, &tsi, NULL, &g_ps.tl) != VK_SUCCESS ||
+    if ((g_hvk.caps.timeline_sem &&
+         T.vkCreateSemaphore(g_hvk.dev, &tsi, NULL, &g_ps.tl) != VK_SUCCESS) ||
         T.vkCreateSampler(g_hvk.dev, &sci, NULL, &g_ps.smp) != VK_SUCCESS ||
         T.vkCreateDescriptorSetLayout(g_hvk.dev, &dci, NULL, &g_ps.dsl) != VK_SUCCESS) {
         return false;
@@ -463,9 +464,12 @@ static void idle(void)
     if (hle_vk_lost()) {
         return;                         /* nothing runs on it any more */
     }
-    VkResult r = hle_tl_sem_wait(g_ps.tl, g_ps.submitted, 2000000000ull);
-    if (r != VK_TIMEOUT) {
-        hle_vk_check(r, "vkWaitSemaphores (present)");
+    VkResult r = VK_SUCCESS;
+    if (g_hvk.caps.timeline_sem) {
+        r = hle_tl_sem_wait(g_ps.tl, g_ps.submitted, 2000000000ull);
+        if (r != VK_TIMEOUT) {
+            hle_vk_check(r, "vkWaitSemaphores (present)");
+        }
     }
     hle_vk_queue_lock();
     r = T.vkQueueWaitIdle(g_hvk.queue);
@@ -641,6 +645,14 @@ static bool make_swapchain(uint32_t w, uint32_t h)
 
 static bool wait_value(uint64_t v)
 {
+    if (!g_hvk.caps.timeline_sem) {
+        /* The presenter and renderer share one queue. Queue idle is the
+         * conservative Vulkan 1.1 substitute for its private timeline. */
+        hle_vk_queue_lock();
+        const VkResult r = T.vkQueueWaitIdle(g_hvk.queue);
+        hle_vk_queue_unlock();
+        return hle_vk_check(r, "vkQueueWaitIdle (present fallback)");
+    }
     const VkResult r = hle_tl_sem_wait(g_ps.tl, v, 1000000000ull);
     if (r == VK_ERROR_DEVICE_LOST) {
         hle_vk_lose(r, "vkWaitSemaphores (present)");
@@ -995,10 +1007,14 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, u
         { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_ps.drawn[g_ps.idx],
           .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT } };
     VkCommandBufferSubmitInfo cbi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb };
+    const uint32_t signal_count = g_hvk.caps.timeline_sem ? (cpu_wait ? 1u : 2u)
+                                                               : (cpu_wait ? 0u : 1u);
+    const VkSemaphoreSubmitInfo *signals = g_hvk.caps.timeline_sem ? sig
+        : (cpu_wait ? NULL : &sig[1]);
     VkSubmitInfo2 si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = 1,
                          .pWaitSemaphoreInfos = &wait, .commandBufferInfoCount = 1,
-                         .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = cpu_wait ? 1 : 2,
-                         .pSignalSemaphoreInfos = sig };
+                         .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = signal_count,
+                         .pSignalSemaphoreInfos = signals };
     VkPresentInfoKHR pi = { .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = cpu_wait ? 0 : 1,
                             .pWaitSemaphores = &g_ps.drawn[g_ps.idx], .swapchainCount = 1,
                             .pSwapchains = &g_ps.sc, .pImageIndices = &g_ps.idx };
