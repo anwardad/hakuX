@@ -771,6 +771,15 @@ static void submit(uint64_t value)
     VkSemaphoreSubmitInfo sig = {
         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = hle_tl_sem(),
         .value = value, .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
+    VkFence fence = VK_NULL_HANDLE;
+    if (!g_hvk.caps.timeline_sem) {
+        VkFenceCreateInfo fi = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+        VkResult fr = T.vkCreateFence(g_hvk.dev, &fi, NULL, &fence);
+        if (fr != VK_SUCCESS) {
+            hle_vk_lose(fr, "vkCreateFence (software timeline)");
+            return;
+        }
+    }
     bool has_cb = g_back.recording;
     if (has_cb) {
         gput_end(f->cb, g_back.cur);
@@ -779,16 +788,18 @@ static void submit(uint64_t value)
     VkSubmitInfo2 si = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
         .commandBufferInfoCount = has_cb ? 1 : 0, .pCommandBufferInfos = &cbi,
-        .signalSemaphoreInfoCount = 1, .pSignalSemaphoreInfos = &sig };
+        .signalSemaphoreInfoCount = g_hvk.caps.timeline_sem ? 1 : 0,
+        .pSignalSemaphoreInfos = g_hvk.caps.timeline_sem ? &sig : NULL };
     hle_tl_gap_serve();
     int64_t ts = hle_prof_begin();
     uint32_t pa = hle_hitch_enter(HLE_ACT_SUBMIT);
     hle_vk_queue_lock();
-    VkResult r = T.vkQueueSubmit2(g_hvk.queue, 1, &si, VK_NULL_HANDLE);
+    VkResult r = T.vkQueueSubmit2(g_hvk.queue, 1, &si, fence);
     hle_vk_queue_unlock();
     hle_hitch_leave(pa);
     hle_prof_end(HLE_PROF_SUBMIT, ts);
     if (r != VK_SUCCESS) {
+        if (fence) T.vkDestroyFence(g_hvk.dev, fence, NULL);
         /* value would never signal: every wait for it would hang */
         hle_vk_lose(r, "vkQueueSubmit2");
     }
@@ -801,7 +812,7 @@ static void submit(uint64_t value)
     hle_surf_stamp_parked(value);       /* parked destroys wait for this submit */
     vis_stamp(value);
     hle_draw_tex_stamp(value);
-    hle_tl_signaled(value);
+    hle_tl_signaled(value, r == VK_SUCCESS ? fence : VK_NULL_HANDLE);
     g_back.st.submits++;
 }
 
