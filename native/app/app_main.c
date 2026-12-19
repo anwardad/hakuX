@@ -31,6 +31,7 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#include <GLES3/gl3.h>
 #include <fcntl.h>
 #include <jni.h>
 #include <pthread.h>
@@ -525,6 +526,12 @@ EXPORT int SDL_main(int argc, char *argv[])
     }
     make_hdd(hdd);
     nc_io_set_hdd_root(hdd);
+    char renderer[PROP_VALUE_MAX] = "";
+    hle_prop_get("debug.hakux.renderer", renderer);
+    const bool gles_smoke = !strcmp(renderer, "gles-smoke");
+    if (gles_smoke) {
+        nc_log("hakuX-app", "renderer: GLES smoke-test mode requested; Xbox HLE is not started");
+    }
     setenv("HAKUX_HLE_MODE", "replace", 0);
     /* The HLE GPU's shader and pipeline caches beside the hard disk, in the
      * app's own storage: the default (/data/local/tmp, xboxrun's) is the
@@ -591,25 +598,53 @@ EXPORT int SDL_main(int argc, char *argv[])
         nc_log("hakuX-app", "SDL_Init: %s", SDL_GetError());
         return 1;
     }
-    /* no GL or Vulkan flag: the HLE GPU makes its own Vulkan surface of the
-     * window's ANativeWindow (hw/xbox/hle/vk/swapchain.c) */
-    SDL_Window *win = SDL_CreateWindow("hakuX", 0, 0, SDL_WINDOW_FULLSCREEN);
+    /* Vulkan remains the normal path: the HLE GPU makes its own Vulkan
+     * surface of the window's ANativeWindow. The isolated GLES smoke test
+     * asks SDL for an EGL/OpenGL ES context instead; it deliberately does
+     * not boot the Xbox HLE until EGL lifecycle is verified on-device. */
+    if (gles_smoke) {
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    }
+    SDL_Window *win = SDL_CreateWindow("hakuX", 0, 0,
+                                       SDL_WINDOW_FULLSCREEN | (gles_smoke ? SDL_WINDOW_OPENGL : 0));
     if (!win) {
         nc_log("hakuX-app", "window: %s", SDL_GetError());
         return 1;
     }
-    if (!nc_present_init()) {
-        return 1;
-    }
-    nc_vsync_start();
+    SDL_GLContext gl_context = NULL;
+    if (gles_smoke) {
+        gl_context = SDL_GL_CreateContext(win);
+        if (!gl_context || !SDL_GL_MakeCurrent(win, gl_context)) {
+            nc_log("hakuX-app", "GLES smoke test: EGL context creation failed: %s", SDL_GetError());
+            if (gl_context) SDL_GL_DestroyContext(gl_context);
+            SDL_DestroyWindow(win);
+            SDL_Quit();
+            return 1;
+        }
+        const char *version = (const char *)glGetString(GL_VERSION);
+        const char *renderer_name = (const char *)glGetString(GL_RENDERER);
+        nc_log("hakuX-app", "GLES smoke test: context ready; version=%s; renderer=%s",
+               version ? version : "(unknown)", renderer_name ? renderer_name : "(unknown)");
+        if (!SDL_GL_SetSwapInterval(1)) {
+            nc_log("hakuX-app", "GLES smoke test: vsync unavailable: %s", SDL_GetError());
+        }
+    } else {
+        if (!nc_present_init()) {
+            return 1;
+        }
+        nc_vsync_start();
 
-    install_fault_handler();
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 16u << 20);
-    pthread_t core;
-    pthread_create(&core, &attr, core_thread, NULL);
-    pthread_attr_destroy(&attr);
+        install_fault_handler();
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 16u << 20);
+        pthread_t core;
+        pthread_create(&core, &attr, core_thread, NULL);
+        pthread_attr_destroy(&attr);
+    }
 
     SDL_Gamepad *pad = NULL;
     uint16_t rumble_l = 0, rumble_r = 0;
@@ -667,11 +702,20 @@ EXPORT int SDL_main(int argc, char *argv[])
          * it's gone */
         struct ANativeWindow *nw =
             SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
-        if (!nc_present_frame(nw)) {
-            SDL_Delay(8);               /* nothing to wait for the panel on */
-        }
-        if (SDL_GetAtomicInt(&g_core_state) < 0) {
-            SDL_Delay(16);
+        if (gles_smoke) {
+            int pixel_w = 0, pixel_h = 0;
+            SDL_GetWindowSizeInPixels(win, &pixel_w, &pixel_h);
+            glViewport(0, 0, pixel_w, pixel_h);
+            glClearColor(0.055f, 0.12f, 0.20f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            SDL_GL_SwapWindow(win);
+        } else {
+            if (!nc_present_frame(nw)) {
+                SDL_Delay(8);           /* nothing to wait for the panel on */
+            }
+            if (SDL_GetAtomicInt(&g_core_state) < 0) {
+                SDL_Delay(16);
+            }
         }
     }
     nc_log("hakuX-app", "native core: leaving");
