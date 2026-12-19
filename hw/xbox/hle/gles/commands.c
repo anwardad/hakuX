@@ -1140,6 +1140,7 @@ bool hle_gles_commands_pump(uint32_t *processed)
             ok = hle_gles_surface_bind(c->rt, c->ds);
             if (ok) {
                 g_bound_rt = c->rt;
+                g_bound_ds = c->ds;
             }
             break;
         }
@@ -1147,24 +1148,32 @@ bool hle_gles_commands_pump(uint32_t *processed)
             const HleCmdViewport *c = payload;
             uint32_t target_w = 0, target_h = 0;
             hle_gles_surface_size(g_bound_rt, &target_w, &target_h);
-            if (c->w && c->h && target_w && target_h &&
-                c->x < target_w && c->y < target_h) {
-                const uint32_t w = c->w > target_w - c->x ? target_w - c->x : c->w;
-                const uint32_t h = c->h > target_h - c->y ? target_h - c->y : c->h;
-                const GLint x = (GLint)c->x;
-                const GLint y = (GLint)(target_h - (c->y + h));
-                glViewport(x, y, (GLsizei)w, (GLsizei)h);
+            if (target_w && target_h) {
+                /* HLE shaders already map D3D screen coordinates into the
+                 * entire render target. Keep the GLES viewport full-size and
+                 * apply the D3D viewport/scissor as a GL scissor rectangle,
+                 * matching the Vulkan backend's full-target viewport. */
+                glViewport(0, 0, (GLsizei)target_w, (GLsizei)target_h);
+                int32_t x1 = 0, y1 = 0;
+                int32_t x2 = (int32_t)target_w, y2 = (int32_t)target_h;
                 if (c->clip) {
-                    int32_t x1 = c->cx1 < 0 ? 0 : c->cx1;
-                    int32_t y1 = c->cy1 < 0 ? 0 : c->cy1;
-                    int32_t x2 = c->cx2 > (int32_t)target_w ? (int32_t)target_w : c->cx2;
-                    int32_t y2 = c->cy2 > (int32_t)target_h ? (int32_t)target_h : c->cy2;
-                    glEnable(GL_SCISSOR_TEST);
-                    glScissor(x1, (GLint)target_h - y2,
-                              x2 > x1 ? x2 - x1 : 0, y2 > y1 ? y2 - y1 : 0);
-                } else {
-                    glDisable(GL_SCISSOR_TEST);
+                    x1 = c->cx1; y1 = c->cy1; x2 = c->cx2; y2 = c->cy2;
+                } else if (c->w && c->h) {
+                    x1 = (int32_t)c->x; y1 = (int32_t)c->y;
+                    x2 = (int32_t)(c->x + c->w); y2 = (int32_t)(c->y + c->h);
                 }
+                if (x1 < 0) x1 = 0;
+                if (y1 < 0) y1 = 0;
+                if (x2 > (int32_t)target_w) x2 = (int32_t)target_w;
+                if (y2 > (int32_t)target_h) y2 = (int32_t)target_h;
+                if (x2 > x1 && y2 > y1) {
+                    glEnable(GL_SCISSOR_TEST);
+                    glScissor(x1, (GLint)target_h - y2, x2 - x1, y2 - y1);
+                } else {
+                    glEnable(GL_SCISSOR_TEST);
+                    glScissor(0, 0, 0, 0);
+                }
+                glDepthRangef(c->minz, c->maxz);
             }
             break;
         }
