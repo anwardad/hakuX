@@ -32,6 +32,7 @@ static uint8_t *g_upload_map;
 static HleCmdState g_draw_state;
 static bool g_draw_state_valid;
 static GLuint g_draw_program;
+static GLuint g_draw_vao;
 static GLuint g_draw_vbo[HLE_DRAW_MAX_BIND];
 
 static GLuint draw_shader(GLenum type, const char *source)
@@ -92,8 +93,9 @@ static bool draw_program_init(void)
         g_draw_program = 0;
         return false;
     }
+    glGenVertexArrays(1, &g_draw_vao);
     glGenBuffers(HLE_DRAW_MAX_BIND, g_draw_vbo);
-    return true;
+    return g_draw_vao != 0;
 }
 
 bool hle_gles_commands_init(void)
@@ -208,6 +210,7 @@ static bool command_draw_basic(const HleCmdDraw *draw)
         if (end > required[binding]) required[binding] = end;
     }
 
+    glBindVertexArray(g_draw_vao);
     for (unsigned b = 0; b < draw->nbind; b++) {
         const uint32_t stride = draw->bind_stride[b] ? draw->bind_stride[b] : required[b];
         const uint64_t bytes = (uint64_t)(draw->count - 1) * stride + required[b];
