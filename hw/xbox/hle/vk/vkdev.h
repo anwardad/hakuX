@@ -67,6 +67,7 @@ typedef struct HleCaps {
     /* Below Vulkan 1.3 (Mali Valhall on capped or older builds, PowerVR's BXM):
      * 1.3's parts from their extensions where the driver has them, else
      * emulated (vk/compat.c); each true on a 1.3 device */
+    bool timeline_sem;          /* native timeline semaphores; otherwise software values + VkFence */
     bool vk13;                  /* else timeline semaphores and descriptor indexing from
                                    their extensions, SPIR-V 1.3 (shader/glsl_compile.c) */
     bool dyn_render;            /* dynamic rendering, else render passes (compat.c) */
