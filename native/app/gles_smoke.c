@@ -289,19 +289,19 @@ static bool g_game_ready;
 bool nc_gles_game_init(void)
 {
     static const char vertex_source[] =
-        "#version 320 es\\n"
-        "precision highp float;\\n"
-        "layout(location=0) in vec2 a_position;\\n"
-        "layout(location=1) in vec2 a_uv;\\n"
-        "out vec2 v_uv;\\n"
-        "void main() { gl_Position = vec4(a_position, 0.0, 1.0); v_uv = a_uv; }\\n";
+        "#version 320 es\n"
+        "precision highp float;\n"
+        "layout(location=0) in vec2 a_position;\n"
+        "layout(location=1) in vec2 a_uv;\n"
+        "out vec2 v_uv;\n"
+        "void main() { gl_Position = vec4(a_position, 0.0, 1.0); v_uv = a_uv; }\n";
     static const char fragment_source[] =
-        "#version 320 es\\n"
-        "precision highp float;\\n"
-        "in vec2 v_uv;\\n"
-        "uniform sampler2D u_texture;\\n"
-        "layout(location=0) out vec4 o_color;\\n"
-        "void main() { o_color = texture(u_texture, v_uv); }\\n";
+        "#version 320 es\n"
+        "precision highp float;\n"
+        "in vec2 v_uv;\n"
+        "uniform sampler2D u_texture;\n"
+        "layout(location=0) out vec4 o_color;\n"
+        "void main() { o_color = texture(u_texture, v_uv); }\n";
     static const GLfloat vertices[] = {
         -1.0f, -1.0f, 0.0f, 0.0f,  1.0f, -1.0f, 1.0f, 0.0f,
         -1.0f,  1.0f, 0.0f, 1.0f,  1.0f,  1.0f, 1.0f, 1.0f,
