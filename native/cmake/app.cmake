@@ -38,7 +38,7 @@ add_library(hakuxcore SHARED
   "${CMAKE_CURRENT_SOURCE_DIR}/app/vklayer.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/vkdriver.c"
 )
-target_link_libraries(hakuxcore PRIVATE hakux_native hakux_hle SDL3::SDL3-shared android log)
+target_link_libraries(hakuxcore PRIVATE hakux_native hakux_hle SDL3::SDL3-shared GLESv3 EGL android log)
 if(TARGET adrenotools)
   target_link_libraries(hakuxcore PRIVATE adrenotools)
   target_compile_definitions(hakuxcore PRIVATE NC_ADRENOTOOLS=1)
