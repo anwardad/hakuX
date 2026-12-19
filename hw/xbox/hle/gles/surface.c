@@ -337,8 +337,25 @@ bool hle_gles_surface_clear(const HleCmdClear *clear)
     };
     const GLfloat z = clear->z;
     const GLint st = (GLint)clear->stencil;
+
+    /* D3D clears ignore the draw's color/depth/stencil write masks and the
+     * current scissor when no explicit rectangles are supplied. Save and
+     * restore those states so a clear cannot alter a later draw. */
+    GLboolean old_scissor = GL_FALSE, old_depth_mask = GL_TRUE, old_color_mask[4] = {
+        GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE
+    };
+    GLint old_scissor_box[4] = {0}, old_stencil_mask = -1, old_stencil_back_mask = -1;
+    glGetBooleanv(GL_SCISSOR_TEST, &old_scissor);
+    glGetIntegerv(GL_SCISSOR_BOX, old_scissor_box);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &old_depth_mask);
+    glGetBooleanv(GL_COLOR_WRITEMASK, old_color_mask);
+    glGetIntegerv(GL_STENCIL_WRITEMASK, &old_stencil_mask);
+    glGetIntegerv(GL_STENCIL_BACK_WRITEMASK, &old_stencil_back_mask);
+
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glDepthMask(GL_TRUE);
-    glStencilMask(0xFFFFFFFFu);
+    glStencilMaskSeparate(GL_FRONT, 0xFFFFFFFFu);
+    glStencilMaskSeparate(GL_BACK, 0xFFFFFFFFu);
 
     const uint32_t nrects = clear->nrects > HLE_CMD_MAX_RECTS ? HLE_CMD_MAX_RECTS : clear->nrects;
     if (!nrects) {
@@ -362,8 +379,15 @@ bool hle_gles_surface_clear(const HleCmdClear *clear)
             if (depth) glClearBufferfv(GL_DEPTH, 0, &z);
             if (stencil) glClearBufferiv(GL_STENCIL, 0, &st);
         }
-        glDisable(GL_SCISSOR_TEST);
     }
+
+    glColorMask(old_color_mask[0], old_color_mask[1], old_color_mask[2], old_color_mask[3]);
+    glDepthMask(old_depth_mask);
+    glStencilMaskSeparate(GL_FRONT, (GLuint)old_stencil_mask);
+    glStencilMaskSeparate(GL_BACK, (GLuint)old_stencil_back_mask);
+    glScissor(old_scissor_box[0], old_scissor_box[1], old_scissor_box[2], old_scissor_box[3]);
+    if (old_scissor) glEnable(GL_SCISSOR_TEST);
+    else glDisable(GL_SCISSOR_TEST);
     return glGetError() == GL_NO_ERROR;
 }
 
