@@ -14,10 +14,13 @@
 #include "hw/xbox/hle/gpu/backend.h"
 #include "hw/xbox/hle/shader/vattr.h"
 #include "hw/xbox/hle/shader/ff.h"
+#include "hw/xbox/hle/shader/vsh.h"
+#include "hw/xbox/hle/shader/ffhw.h"
 #include "hw/xbox/hle/tex/xdk.h"
 
 #include <GLES3/gl3.h>
 #include <android/log.h>
+#include <stdlib.h>
 
 #define LOG_TAG "hakuX-hle-gles"
 #define GLES_LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -25,16 +28,48 @@
 
 #define HLE_GLES_UPLOAD_BYTES (32u << 20)
 #define HLE_GLES_MAX_TEXTURES 2048
+#define HLE_GLES_MAX_VSH 1024
+#define HLE_GLES_MAX_VSH_PROGRAMS 512
+#define HLE_GLES_VSH_SOURCE_BYTES 65536
+#define HLE_GLES_VSH_CONST_BYTES ((HLE_VSH_CONSTANTS + HLE_VSH_CUR_REGS) * 16)
 
 typedef struct HleGlesTexture {
     uint32_t id, xfmt, w, h, levels;
     GLuint object;
 } HleGlesTexture;
 
+typedef struct HleGlesVsh {
+    uint64_t hash;
+    uint32_t nslots;
+    uint32_t *tokens;
+} HleGlesVsh;
+
+typedef struct HleGlesVshProgram {
+    bool alive;
+    uint64_t hash;
+    HleVshKey key;
+    GLuint program;
+    GLint tex0_loc;
+    GLint has_tex0_loc;
+} HleGlesVshProgram;
+
+typedef struct HleGlesAttrib {
+    GLenum type;
+    GLboolean normalized;
+    bool integer;
+    uint32_t components;
+    uint32_t bytes;
+} HleGlesAttrib;
+
 static HleGlesTexture g_textures[HLE_GLES_MAX_TEXTURES];
+static HleGlesVsh g_vsh[HLE_GLES_MAX_VSH];
+static uint32_t g_vsh_count;
+static HleGlesVshProgram g_vsh_programs[HLE_GLES_MAX_VSH_PROGRAMS];
+static uint32_t g_vsh_program_next;
 
 static bool g_initialized;
 static uint32_t g_bound_rt;
+static uint32_t g_bound_ds;
 static uint32_t g_last_swap;
 static uint32_t g_front_surface;
 static uint64_t g_swap_count;
@@ -54,6 +89,8 @@ static GLint g_draw_sampler_loc = -1;
 static GLint g_draw_use_texture_loc = -1;
 static GLint g_draw_mvp_loc = -1;
 static GLint g_draw_use_mvp_loc = -1;
+static GLuint g_vsh_constants_ubo;
+static GLuint g_vsh_push_ssbo;
 
 static GLuint draw_shader(GLenum type, const char *source)
 {
@@ -159,6 +196,18 @@ bool hle_gles_commands_init(void)
     g_hle_gpu_mem.upload_map = g_upload_map;
     g_hle_gpu_mem.readback_alloc = NULL;
     g_hle_gpu_mem.readback_map = NULL;
+
+    /* Reuse hakuX's existing NV2A GLSL generator, but make its shader interface
+     * use an ES 3.2 SSBO for the common push block instead of Vulkan push constants. */
+    g_hle_push_ssbo = true;
+    g_hle_glsl_zclamp = false;
+    g_hle_glsl_zw = false;
+    glGenBuffers(1, &g_vsh_constants_ubo);
+    glGenBuffers(1, &g_vsh_push_ssbo);
+    if (!g_vsh_constants_ubo || !g_vsh_push_ssbo) {
+        GLES_LOGE("could not create NV2A shader constant buffers");
+        return false;
+    }
 
     if (!draw_program_init()) {
         GLES_LOGE("basic HLE draw program initialization failed");
@@ -430,6 +479,413 @@ static bool draw_vat_gl(uint8_t fmt, GLenum *type, GLboolean *normalized, uint32
     default:
         return false;
     }
+}
+
+
+static HleGlesVsh *vsh_find(uint64_t hash)
+{
+    for (uint32_t i = 0; i < g_vsh_count; i++) {
+        if (g_vsh[i].hash == hash) return &g_vsh[i];
+    }
+    return NULL;
+}
+
+static bool vsh_store(const HleCmdVsh *cmd, uint32_t payload_bytes)
+{
+    if (!cmd || !cmd->hash || cmd->nslots == 0 || cmd->nslots > HLE_VSH_MAX_SLOTS ||
+        (uint64_t)cmd->nslots * 16u > payload_bytes) {
+        GLES_LOGE("invalid Xbox vertex-program upload (slots %u, bytes %u)",
+                  cmd ? cmd->nslots : 0, payload_bytes);
+        return false;
+    }
+    HleGlesVsh *entry = vsh_find(cmd->hash);
+    if (entry) return true;
+    if (g_vsh_count >= HLE_GLES_MAX_VSH) {
+        GLES_LOGE("vertex-program cache full at %u programs", g_vsh_count);
+        return false;
+    }
+    uint32_t *tokens = malloc((size_t)cmd->nslots * 16u);
+    if (!tokens) return false;
+    memcpy(tokens, cmd + 1, (size_t)cmd->nslots * 16u);
+    entry = &g_vsh[g_vsh_count++];
+    entry->hash = cmd->hash;
+    entry->nslots = cmd->nslots;
+    entry->tokens = tokens;
+    GLES_LOGI("cached Xbox vertex program %016llx (%u slots)",
+              (unsigned long long)cmd->hash, cmd->nslots);
+    return true;
+}
+
+static bool shader_replace(char *source, size_t cap, const char *from, const char *to)
+{
+    char *at = strstr(source, from);
+    if (!at) return false;
+    const size_t old_len = strlen(from), new_len = strlen(to);
+    const size_t tail_len = strlen(at + old_len);
+    const size_t used = strlen(source);
+    if (new_len > old_len && used + (new_len - old_len) + 1 > cap) return false;
+    memmove(at + new_len, at + old_len, tail_len + 1);
+    memcpy(at, to, new_len);
+    return true;
+}
+
+static bool shader_make_es(const HleVshKey *key, const uint32_t *tokens,
+                           uint32_t nslots, char *source, size_t cap)
+{
+    size_t written = hle_ffhw_is(tokens, nslots)
+        ? hle_ffhw_glsl(tokens, nslots, key, source, cap)
+        : hle_vsh_glsl(tokens, nslots, key, source, cap);
+    if (!written || written >= cap) {
+        GLES_LOGE("NV2A vertex shader translation failed (slots %u)", nslots);
+        return false;
+    }
+    if (!shader_replace(source, cap, "#version 450\n",
+                        "#version 320 es\nprecision highp float;\nprecision highp int;\n")) {
+        GLES_LOGE("NV2A vertex shader has an unexpected GLSL version header");
+        return false;
+    }
+    if (!shader_replace(source, cap, "layout(set = 1, binding = 0, std140)",
+                        "layout(std140, binding = 0)")) {
+        GLES_LOGE("NV2A vertex shader constant block layout was not found");
+        return false;
+    }
+    if (!shader_replace(source, cap, "layout(set = 3, binding = 0, std430)",
+                        "layout(std430, binding = 1)")) {
+        GLES_LOGE("NV2A vertex shader push block layout was not found");
+        return false;
+    }
+    return true;
+}
+
+static GLuint vsh_program_get(uint64_t hash, const HleVshKey *key,
+                              const uint32_t *tokens, uint32_t nslots,
+                              GLint *tex0_loc, GLint *has_tex0_loc)
+{
+    for (unsigned i = 0; i < HLE_GLES_MAX_VSH_PROGRAMS; i++) {
+        HleGlesVshProgram *p = &g_vsh_programs[i];
+        if (p->alive && p->hash == hash && !memcmp(&p->key, key, sizeof(*key))) {
+            *tex0_loc = p->tex0_loc;
+            *has_tex0_loc = p->has_tex0_loc;
+            return p->program;
+        }
+    }
+
+    char *vs_source = malloc(HLE_GLES_VSH_SOURCE_BYTES);
+    if (!vs_source) return 0;
+    if (!shader_make_es(key, tokens, nslots, vs_source, HLE_GLES_VSH_SOURCE_BYTES)) {
+        free(vs_source);
+        return 0;
+    }
+
+    char *fs_source = malloc(2048);
+    if (!fs_source) {
+        free(vs_source);
+        return 0;
+    }
+    const char *flat = key->flat ? "flat " : "";
+    snprintf(fs_source, 2048,
+        "#version 320 es\n"
+        "precision highp float;\n"
+        "precision highp int;\n"
+        "precision highp sampler2D;\n"
+        "layout(location=0) %sin vec4 vDiffuse;\n"
+        "layout(location=1) %sin vec4 vSpecular;\n"
+        "layout(location=2) in vec4 vTex0;\n"
+        "uniform sampler2D uTexture0;\n"
+        "uniform int uHasTexture0;\n"
+        "layout(location=0) out vec4 oColor;\n"
+        "void main() {\n"
+        "  vec4 color = vDiffuse;\n"
+        "  if (uHasTexture0 != 0) {\n"
+        "    float q = abs(vTex0.w) > 1.0e-20 ? vTex0.w : 1.0;\n"
+        "    vec4 texel = texture(uTexture0, vTex0.xy / q);\n"
+        "    if (dot(color.rgb, color.rgb) < 1.0e-8) color = texel;\n"
+        "    else color *= texel;\n"
+        "  }\n"
+        "  oColor = clamp(color + vSpecular, 0.0, 1.0);\n"
+        "}\n", flat, flat);
+    GLuint vs = draw_shader(GL_VERTEX_SHADER, vs_source);
+    GLuint fs = draw_shader(GL_FRAGMENT_SHADER, fs_source);
+    free(vs_source);
+    free(fs_source);
+    if (!vs || !fs) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        return 0;
+    }
+
+    GLuint program = glCreateProgram();
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    glLinkProgram(program);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint linked = GL_FALSE;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (linked != GL_TRUE) {
+        char log[1024] = "";
+        glGetProgramInfoLog(program, sizeof(log), NULL, log);
+        GLES_LOGE("NV2A GLES program link failed: %s", log);
+        glDeleteProgram(program);
+        return 0;
+    }
+
+    const GLint sampler = glGetUniformLocation(program, "uTexture0");
+    const GLint has_texture = glGetUniformLocation(program, "uHasTexture0");
+    if (sampler < 0 || has_texture < 0) {
+        GLES_LOGE("NV2A GLES program lost its stage-0 sampler uniforms");
+        glDeleteProgram(program);
+        return 0;
+    }
+
+    HleGlesVshProgram *slot = &g_vsh_programs[g_vsh_program_next++ %
+                                               HLE_GLES_MAX_VSH_PROGRAMS];
+    if (slot->alive && slot->program) glDeleteProgram(slot->program);
+    *slot = (HleGlesVshProgram){ .alive = true, .hash = hash, .key = *key,
+                                 .program = program, .tex0_loc = sampler,
+                                 .has_tex0_loc = has_texture };
+    *tex0_loc = sampler;
+    *has_tex0_loc = has_texture;
+    GLES_LOGI("compiled NV2A GLES vertex program %016llx (slots %u, in=%04x int=%04x cmp=%04x)",
+              (unsigned long long)hash, nslots, key->in_mask, key->int_mask, key->cmp_mask);
+    return program;
+}
+
+static bool vsh_attribute_info(uint8_t fmt, HleGlesAttrib *out)
+{
+    memset(out, 0, sizeof(*out));
+    const unsigned count = hle_vat_count(fmt);
+    if (!count || count > 4) return false;
+    out->components = count;
+    switch (hle_vat_type(fmt)) {
+    case HLE_VAT_F:
+        out->type = GL_FLOAT; out->bytes = 4 * count; return true;
+    case HLE_VAT_UB_D3D:
+    case HLE_VAT_UB_OGL:
+        out->type = GL_UNSIGNED_BYTE; out->normalized = GL_TRUE;
+        out->bytes = count; return true;
+    case HLE_VAT_S1:
+        out->type = GL_SHORT; out->normalized = GL_TRUE;
+        out->bytes = 2 * count; return true;
+    case HLE_VAT_S32K:
+        out->type = GL_SHORT; out->integer = true;
+        out->bytes = 2 * count; return true;
+    case HLE_VAT_CMP:
+        out->type = GL_UNSIGNED_SHORT; out->integer = true;
+        out->components = 2; out->bytes = 4; return true;
+    default:
+        return false;
+    }
+}
+
+static GLenum vsh_depth_func(uint32_t func)
+{
+    switch (func >= 0x200 ? func - 0x200 : func) {
+    case 1: return GL_NEVER;
+    case 2: return GL_LESS;
+    case 3: return GL_EQUAL;
+    case 4: return GL_LEQUAL;
+    case 5: return GL_GREATER;
+    case 6: return GL_NOTEQUAL;
+    case 7: return GL_GEQUAL;
+    default: return GL_ALWAYS;
+    }
+}
+
+static bool command_draw_vsh(const HleCmdDraw *draw)
+{
+    if (!draw || !draw->count || draw->count > (1u << 20) || !draw->vsh ||
+        draw->guest_vb || !draw->nbind || draw->nbind > HLE_DRAW_MAX_BIND ||
+        draw->tex[1] || draw->tex[2] || draw->tex[3] || !g_draw_state_valid) {
+        static unsigned logged;
+        if (logged++ < 12 && draw) {
+            GLES_LOGI("VSH draw unsupported: count=%u vsh=%016llx guest=%08x tex=%u/%u/%u/%u "
+                      "binds=%u state=%u", draw->count, (unsigned long long)draw->vsh,
+                      draw->guest_vb, draw->tex[0], draw->tex[1], draw->tex[2], draw->tex[3],
+                      draw->nbind, g_draw_state_valid);
+        }
+        return true;
+    }
+
+    HleGlesVsh *program = vsh_find(draw->vsh);
+    if (!program) {
+        GLES_LOGE("draw references missing Xbox vertex program %016llx",
+                  (unsigned long long)draw->vsh);
+        return true;
+    }
+    const GLenum topology = draw_topology(draw->prim);
+    if (!topology) {
+        GLES_LOGE("VSH draw has unsupported topology %u", draw->prim);
+        return true;
+    }
+
+    HleVshKey key;
+    memset(&key, 0, sizeof(key));
+    key.flat = g_draw_state.rs[66] == 0x1D00;
+    key.spec_off = !g_draw_state.spec;
+    key.wbuf = g_bound_ds && g_draw_state.rs[143] == 2;
+    key.zfree = !g_bound_ds || g_draw_state.rs[143] == 0;
+    key.fog_table = g_draw_state.rs[92] && (g_draw_state.rs[93] & 3u);
+    key.zclamp = g_draw_state.zclamp != 0;
+
+    HleGlesAttrib attr[HLE_DRAW_ATTRS];
+    bool attr_valid[HLE_DRAW_ATTRS] = {0};
+    uint32_t required[HLE_DRAW_MAX_BIND] = {0};
+    for (unsigned loc = 0; loc < HLE_DRAW_ATTRS; loc++) {
+        const uint32_t a = draw->attr[loc];
+        const uint8_t fmt = a & 0xFF;
+        if (!hle_vat_count(fmt)) continue;
+        const uint32_t binding = (a >> 8) & 0xFF;
+        if (binding >= draw->nbind || !vsh_attribute_info(fmt, &attr[loc])) continue;
+        attr_valid[loc] = true;
+        key.in_mask |= 1u << loc;
+        if (hle_vat_type(fmt) == HLE_VAT_S32K) key.int_mask |= 1u << loc;
+        if (hle_vat_type(fmt) == HLE_VAT_CMP) key.cmp_mask |= 1u << loc;
+        const uint32_t end = (a >> 16) + attr[loc].bytes;
+        if (end > required[binding]) required[binding] = end;
+    }
+
+    uint32_t vertex_count = draw->count;
+    uint64_t index_bytes = 0;
+    const uint16_t *indices = NULL;
+    if (draw->ib_off != UINT32_MAX) {
+        index_bytes = (uint64_t)draw->count * sizeof(uint16_t);
+        const uint64_t index_off = draw->ib_off;
+        if ((draw->ib_off & 1u) || index_off > HLE_GLES_UPLOAD_BYTES ||
+            index_bytes > HLE_GLES_UPLOAD_BYTES - index_off) {
+            GLES_LOGE("VSH draw has an invalid 16-bit index range");
+            return true;
+        }
+        indices = (const uint16_t *)(const void *)(g_upload_map + index_off);
+        uint32_t max_index = 0;
+        for (uint32_t i = 0; i < draw->count; i++) {
+            const uint16_t index = hle_lduw_le(g_upload_map + index_off + i * sizeof(uint16_t));
+            if (index > max_index) max_index = index;
+        }
+        vertex_count = max_index + 1;
+    }
+    if (!vertex_count) return true;
+
+    uint32_t strides[HLE_DRAW_MAX_BIND] = {0};
+    glBindVertexArray(g_draw_vao);
+    for (unsigned b = 0; b < draw->nbind; b++) {
+        if (!required[b]) continue;
+        const uint32_t stride = draw->bind_stride[b] ? draw->bind_stride[b] : required[b];
+        const uint64_t bytes = (uint64_t)(vertex_count - 1) * stride + required[b];
+        const uint64_t off = draw->bind_off[b];
+        if (!stride || off > HLE_GLES_UPLOAD_BYTES || bytes > HLE_GLES_UPLOAD_BYTES - off ||
+            required[b] > stride) {
+            GLES_LOGE("VSH draw vertex range invalid (binding %u off=%u stride=%u vertices=%u)",
+                      b, draw->bind_off[b], stride, vertex_count);
+            return true;
+        }
+        strides[b] = stride;
+        glBindBuffer(GL_ARRAY_BUFFER, g_draw_vbo[b]);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, g_upload_map + off, GL_STREAM_DRAW);
+    }
+
+    if (indices) {
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_draw_ibo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)index_bytes, indices, GL_STREAM_DRAW);
+    }
+    for (unsigned loc = 0; loc < HLE_DRAW_ATTRS; loc++) glDisableVertexAttribArray(loc);
+    for (unsigned loc = 0; loc < HLE_DRAW_ATTRS; loc++) {
+        if (!attr_valid[loc]) continue;
+        const uint32_t a = draw->attr[loc];
+        const uint32_t binding = (a >> 8) & 0xFF;
+        glBindBuffer(GL_ARRAY_BUFFER, g_draw_vbo[binding]);
+        glEnableVertexAttribArray(loc);
+        if (attr[loc].integer) {
+            glVertexAttribIPointer(loc, (GLint)attr[loc].components, attr[loc].type,
+                                   (GLsizei)strides[binding], (const void *)(uintptr_t)(a >> 16));
+        } else {
+            glVertexAttribPointer(loc, (GLint)attr[loc].components, attr[loc].type,
+                                  attr[loc].normalized, (GLsizei)strides[binding],
+                                  (const void *)(uintptr_t)(a >> 16));
+        }
+    }
+
+    if (draw->consts_off > HLE_GLES_UPLOAD_BYTES ||
+        HLE_GLES_VSH_CONST_BYTES > HLE_GLES_UPLOAD_BYTES - draw->consts_off) {
+        GLES_LOGE("VSH draw constant block is outside upload arena");
+        return true;
+    }
+    uint32_t tw = 0, th = 0;
+    hle_gles_surface_size(g_bound_rt, &tw, &th);
+    if (!tw || !th) {
+        GLES_LOGE("VSH draw has no valid render-target dimensions");
+        return true;
+    }
+    const float xs = (float)MAX(g_draw_state.xs, 1u);
+    const float ys = (float)MAX(g_draw_state.ys, 1u);
+    const float aax = g_draw_state.aa ? xs : 1.0f;
+    const float aay = g_draw_state.aa ? ys : 1.0f;
+    HleFfPush push;
+    memset(&push, 0, sizeof(push));
+    memcpy(push.mvp, g_draw_state.mvp, sizeof(push.mvp));
+    push.vp[0] = 2.0f * aax / (float)tw;
+    push.vp[1] = -2.0f * aay / (float)th;
+    push.zscale = draw->zscale;
+    push.fog_color = g_draw_state.rs[138];
+    memcpy(&push.fog[0], &g_draw_state.rs[94], sizeof(float));
+    memcpy(&push.fog[1], &g_draw_state.rs[95], sizeof(float));
+    memcpy(&push.fog[2], &g_draw_state.rs[96], sizeof(float));
+
+    glBindBuffer(GL_UNIFORM_BUFFER, g_vsh_constants_ubo);
+    glBufferData(GL_UNIFORM_BUFFER, HLE_GLES_VSH_CONST_BYTES,
+                 g_upload_map + draw->consts_off, GL_STREAM_DRAW);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, g_vsh_constants_ubo);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, g_vsh_push_ssbo);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(push), &push, GL_STREAM_DRAW);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, g_vsh_push_ssbo);
+
+    GLint tex0_loc = -1, has_tex0_loc = -1;
+    GLuint gl_program = vsh_program_get(draw->vsh, &key, program->tokens, program->nslots,
+                                        &tex0_loc, &has_tex0_loc);
+    if (!gl_program) return true;
+    glUseProgram(gl_program);
+    glUniform1i(tex0_loc, 0);
+    const GLuint texture = draw->tex[0] ? texture_handle(draw->tex[0], NULL) : 0;
+    glUniform1i(has_tex0_loc, texture ? 1 : 0);
+    if (texture) {
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glBindSampler(0, g_draw_sampler);
+        uint32_t levels = 1;
+        (void)texture_handle(draw->tex[0], &levels);
+        sampler_apply(g_draw_state.tss[0], levels);
+    } else {
+        glBindSampler(0, 0);
+    }
+
+    if (g_bound_ds && g_draw_state.rs[143] != 0) {
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(vsh_depth_func(g_draw_state.rs[57]));
+        glDepthMask(g_draw_state.rs[64] ? GL_TRUE : GL_FALSE);
+    } else {
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+    }
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+
+    if (indices) glDrawElements(topology, (GLsizei)draw->count, GL_UNSIGNED_SHORT, NULL);
+    else glDrawArrays(topology, 0, (GLsizei)draw->count);
+
+    const GLenum error = glGetError();
+    if (error != GL_NO_ERROR) {
+        GLES_LOGE("NV2A VSH draw GL error 0x%04x (hash %016llx, count %u)",
+                  error, (unsigned long long)draw->vsh, draw->count);
+        return false;
+    }
+    g_draw_count++;
+    if (g_draw_count <= 8) {
+        GLES_LOGI("NV2A VSH draw %llu executed: hash=%016llx count=%u texture=%u",
+                  (unsigned long long)g_draw_count, (unsigned long long)draw->vsh,
+                  draw->count, draw->tex[0]);
+    }
+    return true;
 }
 
 static bool command_draw_basic(const HleCmdDraw *draw)
@@ -741,9 +1197,11 @@ bool hle_gles_commands_pump(uint32_t *processed)
             g_draw_state_valid = true;
             break;
         }
-        case HLE_OP_DRAW:
-            ok = command_draw_basic((const HleCmdDraw *)payload);
+        case HLE_OP_DRAW: {
+            const HleCmdDraw *draw = payload;
+            ok = draw->vsh ? command_draw_vsh(draw) : command_draw_basic(draw);
             break;
+        }
         case HLE_OP_KICK: {
             const HleCmdFence *c = payload;
             glFlush();
@@ -769,13 +1227,8 @@ bool hle_gles_commands_pump(uint32_t *processed)
          * consumed and report the first occurrence, so the ring cannot jam. */
         case HLE_OP_VSH: {
             const HleCmdVsh *vsh = payload;
-            static unsigned logged_vsh;
-            if (logged_vsh < 16) {
-                logged_vsh++;
-                GLES_LOGI("VSH command %u: hash=%016llx slots=%u payload=%u bytes",
-                          logged_vsh, (unsigned long long)vsh->hash, vsh->nslots,
-                          len >= sizeof(*vsh) ? len - (uint32_t)sizeof(*vsh) : 0);
-            }
+            const uint32_t payload_bytes = len >= sizeof(*vsh) ? len - (uint32_t)sizeof(*vsh) : 0;
+            ok = vsh_store(vsh, payload_bytes);
             break;
         }
         case HLE_OP_READBACK: {
