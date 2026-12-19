@@ -84,7 +84,7 @@ diff --git a/Source/Common/HostFeatures.cpp b/Source/Common/HostFeatures.cpp
    if (!CPUFeatureRegisters().empty()) {
      Features = GetCPUFeaturesFromConfig(CPUFeatureRegisters());
    } else {
-@@ -614,7 +676,13 @@ FEXCore::HostFeatures FetchHostFeatures() {
+@@ -614,6 +676,11 @@ FEXCore::HostFeatures FetchHostFeatures() {
      Features.RemoveFeature(CPUFeatures::Feature::RPRES);
  #else
 +#if defined(ARCHITECTURE_arm64) && !defined(_WIN32)
@@ -96,7 +96,7 @@ diff --git a/Source/Common/HostFeatures.cpp b/Source/Common/HostFeatures.cpp
  #endif
    }
  
-@@ -622,8 +690,11 @@ FEXCore::HostFeatures FetchHostFeatures() {
+@@ -622,9 +690,12 @@ FEXCore::HostFeatures FetchHostFeatures() {
    uint64_t MIDR = 0;
  #if defined(ARCHITECTURE_arm64) && !defined(VIXL_SIMULATOR)
 -  // We need to get the CPU's cache line size
