@@ -5,10 +5,13 @@
  * thread drains the same ring synchronously; this avoids cross-context GL
  * object sharing and gives the initial backend deterministic ownership.
  */
+#include "hw/xbox/hle/base.h"
 #include "hw/xbox/hle/gles/commands.h"
 #include "hw/xbox/hle/gles/surface.h"
 #include "hw/xbox/hle/front/fe.h"
 #include "hw/xbox/hle/front/ring.h"
+#include "hw/xbox/hle/gpu/memory.h"
+#include "hw/xbox/hle/shader/vattr.h"
 
 #include <GLES3/gl3.h>
 #include <android/log.h>
@@ -17,10 +20,81 @@
 #define GLES_LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define GLES_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
+#define HLE_GLES_UPLOAD_BYTES (32u << 20)
+
 static bool g_initialized;
 static uint32_t g_bound_rt;
 static uint32_t g_last_swap;
 static uint64_t g_total_commands;
+static uint64_t g_draw_count;
+static HleArena g_upload_alloc;
+static uint8_t *g_upload_map;
+static HleCmdState g_draw_state;
+static bool g_draw_state_valid;
+static GLuint g_draw_program;
+static GLuint g_draw_vbo[HLE_DRAW_MAX_BIND];
+
+static GLuint draw_shader(GLenum type, const char *source)
+{
+    GLuint shader = glCreateShader(type);
+    if (!shader) return 0;
+    glShaderSource(shader, 1, &source, NULL);
+    glCompileShader(shader);
+    GLint ok = GL_FALSE;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (ok != GL_TRUE) {
+        char log[1024] = "";
+        GLsizei written = 0;
+        glGetShaderInfoLog(shader, sizeof(log), &written, log);
+        GLES_LOGE("basic draw shader compile failed: %s", log);
+        glDeleteShader(shader);
+        return 0;
+    }
+    return shader;
+}
+
+static bool draw_program_init(void)
+{
+    static const char vs_source[] =
+        "#version 320 es\\n"
+        "precision highp float;\\n"
+        "layout(location=0) in vec4 a_position;\\n"
+        "layout(location=2) in vec4 a_color;\\n"
+        "out vec4 v_color;\\n"
+        "void main() { gl_Position = a_position; v_color = a_color; }\\n";
+    static const char fs_source[] =
+        "#version 320 es\\n"
+        "precision highp float;\\n"
+        "in vec4 v_color;\\n"
+        "layout(location=0) out vec4 o_color;\\n"
+        "void main() { o_color = v_color; }\\n";
+    GLuint vs = draw_shader(GL_VERTEX_SHADER, vs_source);
+    GLuint fs = draw_shader(GL_FRAGMENT_SHADER, fs_source);
+    if (!vs || !fs) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        return false;
+    }
+    g_draw_program = glCreateProgram();
+    glAttachShader(g_draw_program, vs);
+    glAttachShader(g_draw_program, fs);
+    glLinkProgram(g_draw_program);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint linked = GL_FALSE;
+    glGetProgramiv(g_draw_program, GL_LINK_STATUS, &linked);
+    if (linked != GL_TRUE) {
+        char log[1024] = "";
+        GLsizei written = 0;
+        glGetProgramInfoLog(g_draw_program, sizeof(log), &written, log);
+        GLES_LOGE("basic draw program link failed: %s", log);
+        glDeleteProgram(g_draw_program);
+        g_draw_program = 0;
+        return false;
+    }
+    glGenBuffers(HLE_DRAW_MAX_BIND, g_draw_vbo);
+    return true;
+}
 
 bool hle_gles_commands_init(void)
 {
@@ -31,8 +105,22 @@ bool hle_gles_commands_init(void)
         GLES_LOGE("command consumer initialization failed");
         return false;
     }
+    /* The Xbox producer writes vertex / texture payloads into this CPU-visible
+     * arena. The GLES backend keeps the same offset-based command contract. */
+    g_upload_map = hle_memalign(64, HLE_GLES_UPLOAD_BYTES);
+    hle_arena_init(&g_upload_alloc, HLE_GLES_UPLOAD_BYTES);
+    g_hle_gpu_mem.guest_ram_zero_copy = false;
+    g_hle_gpu_mem.upload_alloc = &g_upload_alloc;
+    g_hle_gpu_mem.upload_map = g_upload_map;
+    g_hle_gpu_mem.readback_alloc = NULL;
+    g_hle_gpu_mem.readback_map = NULL;
+
+    if (!draw_program_init()) {
+        GLES_LOGE("basic HLE draw program initialization failed");
+        return false;
+    }
     g_initialized = true;
-    GLES_LOGI("GLES command consumer ready (front-end ring, context thread)");
+    GLES_LOGI("GLES command consumer ready (front-end ring, 32 MiB upload arena, context thread)");
     return true;
 }
 
@@ -51,6 +139,123 @@ static bool command_device(const HleCmdDevice *c)
                       i, c->surf[i].id, c->surf[i].xfmt);
             return false;
         }
+    }
+    return true;
+}
+
+static GLenum draw_topology(uint32_t prim)
+{
+    switch (prim) {
+    case 0: return GL_POINTS;
+    case 1: return GL_LINES;
+    case 2: return GL_LINE_STRIP;
+    case 3: return GL_TRIANGLES;
+    case 4: return GL_TRIANGLE_STRIP;
+    case 5: return GL_TRIANGLE_FAN;
+    default: return 0;
+    }
+}
+
+/* The first GLES draw path is deliberately narrow: a fixed-function,
+ * untextured, non-indexed draw with float4 position and diffuse inputs.
+ * This proves HLE vertex-buffer offsets, attribute declarations and primitive
+ * topology on the GLES driver before the full FF / pixel-shader generators
+ * are ported to GLSL ES 3.20. */
+static bool command_draw_basic(const HleCmdDraw *draw)
+{
+    if (!draw || !draw->count || draw->count > (1u << 20) ||
+        draw->vsh || (g_draw_state_valid && g_draw_state.psh) ||
+        draw->guest_vb || draw->ib_off != UINT32_MAX ||
+        !draw->nbind || draw->nbind > HLE_DRAW_MAX_BIND) {
+        static bool logged;
+        if (!logged) {
+            logged = true;
+            GLES_LOGI("draw skipped: current GLES slice supports untextured float-attribute "
+                      "non-indexed draws; shaders, textures and indexed draws remain pending");
+        }
+        return true;
+    }
+
+    const GLenum topology = draw_topology(draw->prim);
+    if (!topology) {
+        GLES_LOGE("draw skipped: unsupported primitive topology %u", draw->prim);
+        return true;
+    }
+
+    uint32_t pos_fmt = draw->attr[0] & 0xFF;
+    uint32_t color_fmt = draw->attr[2] & 0xFF;
+    if (hle_vat_type(pos_fmt) != HLE_VAT_F || hle_vat_count(pos_fmt) != 4 ||
+        hle_vat_type(color_fmt) != HLE_VAT_F || hle_vat_count(color_fmt) != 4) {
+        static bool logged_format;
+        if (!logged_format) {
+            logged_format = true;
+            GLES_LOGI("draw skipped: basic GLES path requires float4 position at location 0 "
+                      "and float4 diffuse at location 2");
+        }
+        return true;
+    }
+
+    uint32_t required[HLE_DRAW_MAX_BIND] = {0};
+    for (unsigned loc = 0; loc < HLE_DRAW_ATTRS; loc++) {
+        const uint32_t a = draw->attr[loc];
+        const uint32_t fmt = a & 0xFF;
+        if (!hle_vat_count(fmt)) continue;
+        const uint32_t binding = (a >> 8) & 0xFF;
+        if (binding >= draw->nbind || hle_vat_type(fmt) != HLE_VAT_F) {
+            return true;
+        }
+        const uint32_t end = (a >> 16) + hle_vat_count(fmt) * sizeof(float);
+        if (end > required[binding]) required[binding] = end;
+    }
+
+    for (unsigned b = 0; b < draw->nbind; b++) {
+        const uint32_t stride = draw->bind_stride[b] ? draw->bind_stride[b] : required[b];
+        const uint64_t bytes = (uint64_t)(draw->count - 1) * stride + required[b];
+        const uint64_t off = draw->bind_off[b];
+        if (!stride || bytes > HLE_GLES_UPLOAD_BYTES || off + bytes > HLE_GLES_UPLOAD_BYTES ||
+            required[b] > stride) {
+            GLES_LOGE("draw skipped: invalid vertex range for binding %u", b);
+            return true;
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, g_draw_vbo[b]);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)bytes, g_upload_map + off, GL_STREAM_DRAW);
+    }
+
+    for (unsigned loc = 0; loc < HLE_DRAW_ATTRS; loc++) {
+        glDisableVertexAttribArray(loc);
+    }
+    for (unsigned loc = 0; loc < HLE_DRAW_ATTRS; loc++) {
+        const uint32_t a = draw->attr[loc];
+        const uint32_t fmt = a & 0xFF;
+        if (!hle_vat_count(fmt)) continue;
+        const uint32_t binding = (a >> 8) & 0xFF;
+        glBindBuffer(GL_ARRAY_BUFFER, g_draw_vbo[binding]);
+        glEnableVertexAttribArray(loc);
+        glVertexAttribPointer(loc, (GLint)hle_vat_count(fmt), GL_FLOAT, GL_FALSE,
+                              (GLsizei)draw->bind_stride[binding],
+                              (const void *)(uintptr_t)(a >> 16));
+    }
+    /* The basic shader has two inputs. An absent location must have the
+     * OpenGL default constant, not an array left enabled by an earlier draw. */
+    if (!hle_vat_count(draw->attr[2] & 0xFF)) {
+        glVertexAttrib4f(2, 1.0f, 1.0f, 1.0f, 1.0f);
+    }
+
+    glUseProgram(g_draw_program);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glDrawArrays(topology, 0, (GLsizei)draw->count);
+    const GLenum error = glGetError();
+    if (error != GL_NO_ERROR) {
+        GLES_LOGE("draw GL error 0x%04x (prim %u, count %u)", error, draw->prim, draw->count);
+        return false;
+    }
+    g_draw_count++;
+    if (g_draw_count == 1) {
+        GLES_LOGI("first HLE draw executed (topology %u, %u vertices, %u bindings)",
+                  draw->prim, draw->count, draw->nbind);
     }
     return true;
 }
@@ -119,6 +324,25 @@ bool hle_gles_commands_pump(uint32_t *processed)
         case HLE_OP_CLEAR:
             ok = hle_gles_surface_clear((const HleCmdClear *)payload);
             break;
+        case HLE_OP_STATE:
+            g_draw_state = *(const HleCmdState *)payload;
+            g_draw_state_valid = true;
+            break;
+        case HLE_OP_STATE_PART: {
+            const HleCmdStatePart *part = payload;
+            const uint32_t payload_len = len >= sizeof(*part) ? len - sizeof(*part) : 0;
+            if (part->len > payload_len || part->off > sizeof(g_draw_state) ||
+                part->len > sizeof(g_draw_state) - part->off) {
+                ok = false;
+                break;
+            }
+            memcpy((uint8_t *)&g_draw_state + part->off, part + 1, part->len);
+            g_draw_state_valid = true;
+            break;
+        }
+        case HLE_OP_DRAW:
+            ok = command_draw_basic((const HleCmdDraw *)payload);
+            break;
         case HLE_OP_KICK:
             glFlush();
             break;
@@ -131,13 +355,10 @@ bool hle_gles_commands_pump(uint32_t *processed)
         /* Not implemented in the first command slice. Leave the commands
          * consumed and report the first occurrence, so the ring cannot jam. */
         case HLE_OP_READBACK:
-        case HLE_OP_STATE:
         case HLE_OP_TEX:
-        case HLE_OP_DRAW:
         case HLE_OP_VSH:
         case HLE_OP_VIS_BEGIN:
         case HLE_OP_VIS_END:
-        case HLE_OP_STATE_PART:
         case HLE_OP_GAMMA:
         case HLE_OP_OVERLAY:
         case HLE_OP_COPY:

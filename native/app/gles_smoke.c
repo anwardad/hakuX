@@ -4,7 +4,10 @@
 #include "hw/xbox/hle/gles/surface.h"
 #include "hw/xbox/hle/front/fe.h"
 #include "hw/xbox/hle/front/cmd.h"
+#include "hw/xbox/hle/gpu/memory.h"
 #include "hw/xbox/hle/tex/xdk.h"
+#include "hw/xbox/hle/shader/ff.h"
+#include "hw/xbox/hle/shader/vattr.h"
 
 #include <GLES3/gl3.h>
 #include <stddef.h>
@@ -128,11 +131,11 @@ bool nc_gles_smoke_init(void)
         return false;
     }
     const HleSurfDesc target = {
-        .id = 1, .xfmt = HLE_XFMT_A8R8G8B8, .w = 2, .h = 2, .levels = 1, .faces = 1
+        .id = 1, .xfmt = HLE_XFMT_A8R8G8B8, .w = 128, .h = 128, .levels = 1, .faces = 1
     };
     HleCmdDevice *device = hle_fe_begin(HLE_OP_DEVICE_CREATE, sizeof(*device));
-    device->disp_w = 2;
-    device->disp_h = 2;
+    device->disp_w = 128;
+    device->disp_h = 128;
     device->nsurf = 1;
     device->surf[0] = target;
 
@@ -140,7 +143,8 @@ bool nc_gles_smoke_init(void)
     set_rt->rt = 1;
 
     const HleRect rects[4] = {
-        { 0, 0, 1, 1 }, { 1, 0, 2, 1 }, { 0, 1, 1, 2 }, { 1, 1, 2, 2 }
+        { 0, 0, 64, 64 }, { 64, 0, 128, 64 },
+        { 0, 64, 64, 128 }, { 64, 64, 128, 128 }
     };
     const uint32_t colors[4] = {
         0xFF3070FFu, 0xFFFFE030u, 0xFFFF3030u, 0xFF30FF60u
@@ -153,11 +157,38 @@ bool nc_gles_smoke_init(void)
         clear->nrects = 1;
         clear->rect[0] = rects[i];
     }
+    /* Three float4 position + float4 diffuse vertices for one HLE_OP_DRAW. */
+    typedef struct SmokeVertex {
+        float position[4];
+        float diffuse[4];
+    } SmokeVertex;
+    static const SmokeVertex triangle[3] = {
+        { { -0.85f, -0.75f, 0.0f, 1.0f }, { 1.0f, 0.15f, 0.10f, 1.0f } },
+        { {  0.85f, -0.75f, 0.0f, 1.0f }, { 0.10f, 1.0f, 0.20f, 1.0f } },
+        { {  0.00f,  0.85f, 0.0f, 1.0f }, { 0.15f, 0.35f, 1.0f, 1.0f } },
+    };
+    const uint32_t vertex_off = hle_arena_alloc(g_hle_gpu_mem.upload_alloc,
+                                                 sizeof(triangle), 16, 0);
+    if (vertex_off == HLE_ARENA_FULL) {
+        nc_log("hakuX-app", "GLES smoke: upload arena allocation failed");
+        return false;
+    }
+    memcpy(g_hle_gpu_mem.upload_map + vertex_off, triangle, sizeof(triangle));
+    HleCmdDraw *draw = hle_fe_begin(HLE_OP_DRAW, sizeof(*draw));
+    draw->prim = 3; /* triangle list */
+    draw->count = 3;
+    draw->ib_off = UINT32_MAX;
+    draw->fvf = HLE_FVF_XYZRHW | HLE_FVF_DIFFUSE;
+    draw->nbind = 1;
+    draw->bind_off[0] = vertex_off;
+    draw->bind_stride[0] = sizeof(SmokeVertex);
+    draw->attr[0] = (4u << 4 | HLE_VAT_F);
+    draw->attr[2] = (4u << 4 | HLE_VAT_F) | (16u << 16);
     hle_fe_commit();
 
     uint32_t processed = 0;
-    if (!hle_gles_commands_pump(&processed) || processed != 6) {
-        nc_log("hakuX-app", "GLES smoke: expected 6 HLE commands, processed %u", processed);
+    if (!hle_gles_commands_pump(&processed) || processed != 7) {
+        nc_log("hakuX-app", "GLES smoke: expected 7 HLE commands, processed %u", processed);
         return false;
     }
     g_texture = hle_gles_surface_texture(1);
@@ -181,7 +212,7 @@ bool nc_gles_smoke_init(void)
     }
 
     g_ready = true;
-    nc_log("hakuX-app", "GLES smoke: GLES 3.2, HLE command ring, Xbox RGBA8 FBO, clears and sampling ready");
+    nc_log("hakuX-app", "GLES smoke: GLES 3.2, HLE ring, Xbox RGBA8 FBO, clears, float vertex input and draw ready");
     return true;
 }
 
