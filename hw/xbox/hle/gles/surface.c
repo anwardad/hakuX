@@ -68,9 +68,10 @@ static bool format_info(uint32_t xfmt, HleGlesFormat *out)
     case HLE_XFMT_LIN_R8B8: case HLE_XFMT_A8L8: case HLE_XFMT_LIN_A8L8:
         out->internal = GL_RG8;
         return true;
+    /* GLES has no core R16 UNORM texture format. Keep this unsupported until
+     * an extension-backed representation with matching normalization exists. */
     case HLE_XFMT_L16: case HLE_XFMT_LIN_L16:
-        out->internal = GL_R16;
-        return true;
+        return false;
     case HLE_XFMT_D24S8: case HLE_XFMT_LIN_D24S8:
         out->internal = GL_DEPTH24_STENCIL8;
         out->depth = out->stencil = true;
@@ -121,7 +122,9 @@ static GLenum surface_image_target(const HleGlesSurface *s)
                    ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + s->d.face
                    : GL_TEXTURE_2D;
     }
-    return s->target;
+    return s->target == GL_TEXTURE_CUBE_MAP
+               ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + s->d.face
+               : s->target;
 }
 
 static GLint surface_level(const HleGlesSurface *s)
@@ -316,9 +319,12 @@ bool hle_gles_surface_clear(const HleCmdClear *clear)
     if (!clear || !g_initialized || (!g_bound_rt && !g_bound_ds)) {
         return false;
     }
+    HleGlesSurface *bound_ds = surface_get(g_bound_ds);
     const bool color = (clear->flags & HLE_CLEAR_TARGET) != 0 && g_bound_rt != 0;
-    const bool depth = (clear->flags & HLE_CLEAR_ZBUFFER) != 0 && g_bound_ds != 0;
-    const bool stencil = (clear->flags & HLE_CLEAR_STENCIL) != 0 && g_bound_ds != 0;
+    const bool depth = (clear->flags & HLE_CLEAR_ZBUFFER) != 0 &&
+                       bound_ds && bound_ds->format.depth;
+    const bool stencil = (clear->flags & HLE_CLEAR_STENCIL) != 0 &&
+                         bound_ds && bound_ds->format.stencil;
     if (!color && !depth && !stencil) {
         return true;
     }
