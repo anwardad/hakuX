@@ -1,0 +1,115 @@
+diff --git a/Source/Common/HostFeatures.cpp b/Source/Common/HostFeatures.cpp
+--- a/Source/Common/HostFeatures.cpp
++++ b/Source/Common/HostFeatures.cpp
+@@ -11,6 +11,10 @@
+ #include <range/v3/view/split.hpp>
+ #include <range/v3/view/transform.hpp>
+ 
++#if defined(ARCHITECTURE_arm64) && !defined(_WIN32)
++#include <sys/auxv.h>
++#endif
++
+ #ifdef ARCHITECTURE_x86_64
+ #include "Common/X86Features.h"
+ #endif
+@@ -112,6 +116,54 @@ class CPUFeaturesFromID final : public FEX::CPUFeatures {
+ FEX::CPUFeatures GetCPUFeaturesFromIDRegisters() {
+   return CPUFeaturesFromID {};
+ }
++
++#if !defined(_WIN32)
++// Linux only exposes user-space access to the ARM identification registers
++// when AT_HWCAP contains HWCAP_CPUID. Older Android/vendor kernels may omit
++// that bit and trap MRS ID_AA64* instructions with SIGILL. In that case, use
++// the stable ELF HWCAP bits instead. Features not represented by HWCAP remain
++// disabled, which is deliberately conservative.
++class CPUFeaturesFromHWCAP final : public FEX::CPUFeatures {
++public:
++  explicit CPUFeaturesFromHWCAP(uint64_t HWCAP) {
++    const auto EnableIf = [this, HWCAP](unsigned Bit, Feature Feat) {
++      if (HWCAP & (uint64_t {1} << Bit)) {
++        SetFeature(Feat);
++      }
++    };
++
++    // Linux arm64 AT_HWCAP bit assignments.
++    EnableIf(0, Feature::FP);
++    EnableIf(1, Feature::ASIMD);
++    EnableIf(3, Feature::AES);
++    EnableIf(4, Feature::PMULL);
++    EnableIf(5, Feature::SHA1);
++    EnableIf(6, Feature::SHA2);
++    EnableIf(7, Feature::CRC32);
++    EnableIf(8, Feature::LSE);
++    EnableIf(9, Feature::FP16);
++    EnableIf(10, Feature::ASIMD16);
++    EnableIf(12, Feature::RDM);
++    EnableIf(13, Feature::JSCVT);
++    EnableIf(14, Feature::FCMA);
++    EnableIf(15, Feature::LRCPC);
++    EnableIf(17, Feature::SHA3);
++    EnableIf(18, Feature::SM3);
++    EnableIf(19, Feature::SM4);
++    EnableIf(20, Feature::DotProd);
++    EnableIf(21, Feature::SHA512);
++    EnableIf(22, Feature::SVE);
++    EnableIf(24, Feature::DIT);
++    EnableIf(27, Feature::FlagM);
++    EnableIf(28, Feature::SSBS);
++    EnableIf(29, Feature::SB);
++  }
++};
++
++FEX::CPUFeatures GetCPUFeaturesFromHWCAP(uint64_t HWCAP) {
++  return CPUFeaturesFromHWCAP {HWCAP};
++}
++#endif
+ #endif
+ 
+ class CPUFeaturesFromConfig final : public FEX::CPUFeatures {
+@@ -602,6 +654,16 @@ FEXCore::HostFeatures FetchHostFeatures() {
+   FEX_CONFIG_OPT(CPUFeatureRegisters, CPUFEATUREREGISTERS);
+ 
+   CPUFeatures Features {};
++#if defined(ARCHITECTURE_arm64) && !defined(_WIN32)
++  const uint64_t HostHWCAP = ::getauxval(AT_HWCAP);
++  // HWCAP_CPUID is bit 11 in the Linux arm64 AT_HWCAP ABI. Define the bit
++  // locally instead of depending on newer NDK/kernel headers to provide it.
++  constexpr uint64_t HWCAP_CPUID = uint64_t {1} << 11;
++  const bool CanReadIDRegisters = (HostHWCAP & HWCAP_CPUID) != 0;
++#else
++  const bool CanReadIDRegisters = true;
++#endif
++
+   if (!CPUFeatureRegisters().empty()) {
+     Features = GetCPUFeaturesFromConfig(CPUFeatureRegisters());
+   } else {
+@@ -614,7 +676,13 @@ FEXCore::HostFeatures FetchHostFeatures() {
+     Features.RemoveFeature(CPUFeatures::Feature::RPRES);
+ #else
++#if defined(ARCHITECTURE_arm64) && !defined(_WIN32)
++    Features = CanReadIDRegisters ? GetCPUFeaturesFromIDRegisters()
++                                  : GetCPUFeaturesFromHWCAP(HostHWCAP);
++#else
+     Features = GetCPUFeaturesFromIDRegisters();
++#endif
+ #endif
+   }
+ 
+@@ -622,8 +690,11 @@ FEXCore::HostFeatures FetchHostFeatures() {
+   uint64_t MIDR = 0;
+ #if defined(ARCHITECTURE_arm64) && !defined(VIXL_SIMULATOR)
+-  // We need to get the CPU's cache line size
+-  // We expect sane targets that have correct cacheline sizes across clusters
+-  __asm volatile("mrs %[ctr], ctr_el0" : [ctr] "=r"(CTR));
+-  __asm volatile("mrs %[midr], midr_el1" : [midr] "=r"(MIDR));
++  // These registers are also covered by the Linux HWCAP_CPUID contract.
++  // If the kernel doesn't advertise user-space CPU ID register access, keep
++  // the defaults (64-byte cache line and no MIDR-specific errata override).
++  if (CanReadIDRegisters) {
++    __asm volatile("mrs %[ctr], ctr_el0" : [ctr] "=r"(CTR));
++    __asm volatile("mrs %[midr], midr_el1" : [midr] "=r"(MIDR));
++  }
+ #endif
+ 
+   FEXCore::HostFeatures HostFeatures = {};
