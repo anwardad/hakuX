@@ -385,7 +385,7 @@ VkSemaphore hle_tl_sem(void)
 
 void hle_tl_signaled(uint64_t value, VkFence fence)
 {
-    if (!g_hvk.caps.timeline_sem) {
+    if (!g_hvk.caps.timeline_sem && fence) {
         HleTlFence *e = g_new0(HleTlFence, 1);
         e->value = value;
         e->fence = fence;
