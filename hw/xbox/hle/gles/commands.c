@@ -959,6 +959,14 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
                   (unsigned long long)g_draw_count, (unsigned long long)draw->vsh,
                   draw->count, draw->tex[0], draw->tex[1], draw->tex[2], draw->tex[3]);
     }
+    if (draw->tex[1] || draw->tex[2] || draw->tex[3]) {
+        static unsigned logged_multitexture;
+        if (logged_multitexture++ < 32) {
+            GLES_LOGI("NV2A GLES multi-texture VSH draw executed: hash=%016llx count=%u textures=%u/%u/%u/%u",
+                      (unsigned long long)draw->vsh, draw->count,
+                      draw->tex[0], draw->tex[1], draw->tex[2], draw->tex[3]);
+        }
+    }
     return true;
 }
 
