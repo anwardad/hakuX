@@ -17,6 +17,8 @@ bool hle_gles_backend_init(void);
 bool hle_gles_backend_active(void);
 uint32_t hle_gles_backend_front_surface(void);
 uint64_t hle_gles_backend_swap_count(void);
+uint64_t hle_gles_backend_draw_count(void);
+uint32_t hle_gles_backend_bound_render_target(void);
 bool hle_gles_commands_pump(uint32_t *processed);
 
 #endif
