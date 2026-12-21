@@ -136,7 +136,8 @@ static GLuint draw_shader(GLenum type, const char *source)
         char log[1024] = "";
         GLsizei written = 0;
         glGetShaderInfoLog(shader, sizeof(log), &written, log);
-        GLES_LOGE("basic draw shader compile failed: %s", log);
+        GLES_LOGE("GLES %s shader compile failed: %s",
+                  type == GL_VERTEX_SHADER ? "vertex" : "fragment", log);
         glDeleteShader(shader);
         return 0;
     }
@@ -644,6 +645,8 @@ static bool shader_make_psh_es(const HlePshKey *key, char *source, size_t cap)
                           "samplerCube(uTexCube[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)])",
                           "uTexCube[ti]")) {}
     while (shader_replace(source, cap, "nonuniformEXT(", "(")) {}
+    GLES_LOGI("generated NV2A GLES pixel shader: combiners=%u tex_modes=%05x dot_map=%03x input_tex=%06x unsupported=%x",
+              key->count & 0xFFu, key->tex_modes, key->dot_map, key->input_tex, unsupported);
     if (unsupported) {
         GLES_LOGI("NV2A GLES pixel shader has unsupported texture modes 0x%x", unsupported);
     }
@@ -735,7 +738,7 @@ static GLuint vsh_program_get(uint64_t hash, const HleVshKey *key,
     if (linked != GL_TRUE) {
         char log[1024] = "";
         glGetProgramInfoLog(program, sizeof(log), NULL, log);
-        GLES_LOGE("NV2A GLES program link failed: %s", log);
+        GLES_LOGE("NV2A GLES program link failed (pixel shader active=%u): %s", psh_key != NULL, log);
         glDeleteProgram(program);
         return 0;
     }
@@ -781,6 +784,11 @@ static GLuint vsh_program_get(uint64_t hash, const HleVshKey *key,
     memcpy(slot->has_tex_loc, has_textures, sizeof(has_textures));
     memcpy(tex_loc, samplers, sizeof(samplers));
     memcpy(has_tex_loc, has_textures, sizeof(has_textures));
+    if (psh_key) {
+        GLES_LOGI("linked NV2A GLES pixel shader: vsh=%016llx combiners=%u tex_modes=%05x fbfetch=%02x shadow=%02x alpha_test=%u",
+                  (unsigned long long)hash, psh_key->count & 0xFFu, psh_key->tex_modes,
+                  psh_key->fbfetch, psh_key->shadow, psh_key->alpha_test);
+    }
     GLES_LOGI("compiled NV2A GLES vertex program %016llx (slots %u, in=%04x int=%04x cmp=%04x)",
               (unsigned long long)hash, nslots, key->in_mask, key->int_mask, key->cmp_mask);
     return program;
@@ -829,6 +837,16 @@ static GLenum vsh_depth_func(uint32_t func)
 
 static bool command_draw_vsh(const HleCmdDraw *draw)
 {
+    if (draw) {
+        static unsigned logged_attempts;
+        if (logged_attempts++ < 64) {
+            GLES_LOGI("VSH draw attempt %u: hash=%016llx count=%u psh=%u textures=%u/%u/%u/%u rt=%u ds=%u binds=%u guest=%08x state=%u",
+                      logged_attempts, (unsigned long long)draw->vsh, draw->count,
+                      g_draw_state_valid ? g_draw_state.psh : 0,
+                      draw->tex[0], draw->tex[1], draw->tex[2], draw->tex[3],
+                      g_bound_rt, g_bound_ds, draw->nbind, draw->guest_vb, g_draw_state_valid);
+        }
+    }
     if (!draw || !draw->count || draw->count > (1u << 20) || !draw->vsh ||
         draw->guest_vb || !draw->nbind || draw->nbind > HLE_DRAW_MAX_BIND ||
         !g_draw_state_valid) {
@@ -1051,7 +1069,13 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
     GLint tex_loc[HLE_FF_STAGES], has_tex_loc[HLE_FF_STAGES];
     GLuint gl_program = vsh_program_get(draw->vsh, &key, program->tokens, program->nslots,
                                         active_psh, tex_loc, has_tex_loc);
-    if (!gl_program) return true;
+    if (!gl_program) {
+        if (active_psh) {
+            GLES_LOGE("VSH draw skipped: pixel-shader program creation failed (vsh=%016llx)",
+                      (unsigned long long)draw->vsh);
+        }
+        return true;
+    }
     glUseProgram(gl_program);
     for (unsigned stage = 0; stage < HLE_FF_STAGES; stage++) {
         const GLuint texture = draw->tex[stage]
@@ -1109,6 +1133,15 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
         GLES_LOGI("NV2A VSH draw %llu executed: hash=%016llx count=%u textures=%u/%u/%u/%u",
                   (unsigned long long)g_draw_count, (unsigned long long)draw->vsh,
                   draw->count, draw->tex[0], draw->tex[1], draw->tex[2], draw->tex[3]);
+    }
+    if (active_psh) {
+        static unsigned logged_psh_draws;
+        if (logged_psh_draws++ < 48) {
+            GLES_LOGI("NV2A GLES pixel-shader draw executed: vsh=%016llx count=%u combiners=%u modes=%05x textures=%u/%u/%u/%u",
+                      (unsigned long long)draw->vsh, draw->count,
+                      active_psh->count & 0xFFu, active_psh->tex_modes,
+                      draw->tex[0], draw->tex[1], draw->tex[2], draw->tex[3]);
+        }
     }
     if (draw->tex[1] || draw->tex[2] || draw->tex[3]) {
         static unsigned logged_multitexture;
