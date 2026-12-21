@@ -434,13 +434,43 @@ bool nc_gles_game_draw(int width, int height)
         }
     }
 
+    /*
+     * The HLE consumer and presenter share one GLES context. Keep the state
+     * that the next command batch expects: SET_RT and VIEWPORT are emitted
+     * only when those Xbox states change, so leaving framebuffer 0 (or the
+     * window-sized viewport) bound here makes later draws land on the window
+     * instead of the persistent Xbox render target.
+     */
+    GLint old_fbo = 0, old_viewport[4] = {0}, old_scissor_box[4] = {0};
+    GLint old_program = 0, old_vao = 0, old_active_texture = GL_TEXTURE0;
+    GLint old_texture0 = 0, old_sampler0 = 0;
+    GLboolean old_scissor = glIsEnabled(GL_SCISSOR_TEST);
+    GLboolean old_depth_test = glIsEnabled(GL_DEPTH_TEST);
+    GLboolean old_stencil_test = glIsEnabled(GL_STENCIL_TEST);
+    GLboolean old_blend = glIsEnabled(GL_BLEND);
+    GLboolean old_cull = glIsEnabled(GL_CULL_FACE);
+    GLboolean old_color_mask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+    GLboolean old_depth_mask = GL_TRUE;
+    GLfloat old_clear_color[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &old_fbo);
+    glGetIntegerv(GL_VIEWPORT, old_viewport);
+    glGetIntegerv(GL_SCISSOR_BOX, old_scissor_box);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &old_program);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &old_vao);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &old_active_texture);
+    glGetBooleanv(GL_COLOR_WRITEMASK, old_color_mask);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &old_depth_mask);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, old_clear_color);
+
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &old_texture0);
+    glGetIntegerv(GL_SAMPLER_BINDING, &old_sampler0);
+
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, width, height);
 
-    /* The Xbox command stream leaves viewport/scissor and other draw state
-     * on the shared context. The full-window presenter must not inherit that
-     * state: a guest scissor (including an empty clip rectangle) would clip
-     * both this clear and the presentation quad. */
+    /* The presenter must not inherit guest clip/write/test state. */
     glDisable(GL_SCISSOR_TEST);
     glScissor(0, 0, width, height);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -482,10 +512,40 @@ bool nc_gles_game_draw(int width, int height)
                surface, texture, width, height);
     }
 
-    const GLenum error = glGetError();
-    if (error != GL_NO_ERROR) {
-        nc_log("hakuX-app", "GLES game: present GL error 0x%04x (surface %u)", error, surface);
+    const GLenum present_error = glGetError();
+
+    /* Restore the Xbox command consumer's state before the next batch. */
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)old_fbo);
+    glViewport(old_viewport[0], old_viewport[1], old_viewport[2], old_viewport[3]);
+    glScissor(old_scissor_box[0], old_scissor_box[1], old_scissor_box[2], old_scissor_box[3]);
+    if (old_scissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
+    if (old_depth_test) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+    if (old_stencil_test) glEnable(GL_STENCIL_TEST); else glDisable(GL_STENCIL_TEST);
+    if (old_blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+    if (old_cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+    glColorMask(old_color_mask[0], old_color_mask[1], old_color_mask[2], old_color_mask[3]);
+    glDepthMask(old_depth_mask);
+    glClearColor(old_clear_color[0], old_clear_color[1], old_clear_color[2], old_clear_color[3]);
+    glUseProgram((GLuint)old_program);
+    glBindVertexArray((GLuint)old_vao);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)old_texture0);
+    glBindSampler(0, (GLuint)old_sampler0);
+    glActiveTexture((GLenum)old_active_texture);
+
+    const GLenum restore_error = glGetError();
+    if (present_error != GL_NO_ERROR || restore_error != GL_NO_ERROR) {
+        nc_log("hakuX-app",
+               "GLES game: present/restore GL error 0x%04x/0x%04x (surface %u, restored FBO %d)",
+               present_error, restore_error, surface, old_fbo);
         return false;
+    }
+    static bool logged_restore;
+    if (!logged_restore) {
+        logged_restore = true;
+        nc_log("hakuX-app",
+               "GLES presenter restored Xbox state: framebuffer=%d viewport=%d,%d %dx%d",
+               old_fbo, old_viewport[0], old_viewport[1], old_viewport[2], old_viewport[3]);
     }
     return true;
 }
