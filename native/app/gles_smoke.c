@@ -354,6 +354,73 @@ bool nc_gles_game_init(void)
     return true;
 }
 
+static bool g_game_surface_probe_done;
+static GLuint g_game_probe_fbo;
+
+static void probe_game_surface(uint32_t surface, GLuint texture)
+{
+    uint32_t sw = 0, sh = 0;
+    hle_gles_surface_size(surface, &sw, &sh);
+    if (!texture || !sw || !sh || (uint64_t)sw * sh > (64u << 20) / 4u) {
+        nc_log("hakuX-app", "GLES source probe: invalid surface=%u texture=%u size=%ux%u",
+               surface, texture, sw, sh);
+        return;
+    }
+
+    if (!g_game_probe_fbo) glGenFramebuffers(1, &g_game_probe_fbo);
+    if (!g_game_probe_fbo) {
+        nc_log("hakuX-app", "GLES source probe: framebuffer allocation failed");
+        return;
+    }
+
+    GLint old_fbo = 0, old_pack = 4;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &old_fbo);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &old_pack);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_game_probe_fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                           GL_TEXTURE_2D, texture, 0);
+    const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        nc_log("hakuX-app", "GLES source probe: surface=%u FBO incomplete 0x%04x",
+               surface, status);
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)old_fbo);
+        return;
+    }
+
+    const size_t pixels = (size_t)sw * sh;
+    uint8_t *rgba = malloc(pixels * 4u);
+    if (!rgba) {
+        nc_log("hakuX-app", "GLES source probe: readback allocation failed");
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)old_fbo);
+        return;
+    }
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, (GLsizei)sw, (GLsizei)sh, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    const GLenum error = glGetError();
+    glPixelStorei(GL_PACK_ALIGNMENT, old_pack);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)old_fbo);
+
+    if (error == GL_NO_ERROR) {
+        uint32_t nonblack = 0, max_rgb = 0;
+        for (size_t i = 0; i < pixels; i++) {
+            const uint8_t r = rgba[i * 4], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2];
+            if (r > 2 || g > 2 || b > 2) nonblack++;
+            if (r > max_rgb) max_rgb = r;
+            if (g > max_rgb) max_rgb = g;
+            if (b > max_rgb) max_rgb = b;
+        }
+        const size_t center = ((size_t)(sh / 2) * sw + sw / 2) * 4;
+        nc_log("hakuX-app",
+               "GLES source probe: surface=%u texture=%u size=%ux%u nonblack=%u/%u max_rgb=%u center=%u,%u,%u,%u",
+               surface, texture, sw, sh, nonblack, (uint32_t)pixels, max_rgb,
+               rgba[center], rgba[center + 1], rgba[center + 2], rgba[center + 3]);
+    } else {
+        nc_log("hakuX-app", "GLES source probe: surface=%u readback GL error 0x%04x",
+               surface, error);
+    }
+    free(rgba);
+}
+
 bool nc_gles_game_draw(int width, int height)
 {
     if (!g_game_ready || width <= 0 || height <= 0) return false;
@@ -389,6 +456,10 @@ bool nc_gles_game_draw(int width, int height)
 
     const uint32_t surface = hle_gles_backend_front_surface();
     const GLuint texture = hle_gles_surface_texture(surface);
+    if (!g_game_surface_probe_done && hle_gles_backend_swap_count() >= 300) {
+        g_game_surface_probe_done = true;
+        probe_game_surface(surface, texture);
+    }
     if (texture) {
         glUseProgram(g_game_program);
         glBindTexture(GL_TEXTURE_2D, texture);
