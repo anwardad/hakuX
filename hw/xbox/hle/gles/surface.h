@@ -21,5 +21,6 @@ bool hle_gles_surface_bind(uint32_t rt_id, uint32_t ds_id);
 bool hle_gles_surface_clear(const HleCmdClear *clear);
 uint32_t hle_gles_surface_texture(uint32_t id);
 void hle_gles_surface_size(uint32_t id, uint32_t *w, uint32_t *h);
+bool hle_gles_surface_has_stencil(uint32_t id);
 
 #endif
