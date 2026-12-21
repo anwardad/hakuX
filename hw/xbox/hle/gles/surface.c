@@ -403,3 +403,9 @@ void hle_gles_surface_size(uint32_t id, uint32_t *w, uint32_t *h)
     if (w) *w = s ? s->d.w : 0;
     if (h) *h = s ? s->d.h : 0;
 }
+
+bool hle_gles_surface_has_stencil(uint32_t id)
+{
+    HleGlesSurface *s = surface_get(id);
+    return s && s->format.stencil;
+}
