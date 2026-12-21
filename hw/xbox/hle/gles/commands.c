@@ -16,6 +16,7 @@
 #include "hw/xbox/hle/shader/ff.h"
 #include "hw/xbox/hle/shader/vsh.h"
 #include "hw/xbox/hle/shader/ffhw.h"
+#include "hw/xbox/hle/shader/psh.h"
 #include "hw/xbox/hle/tex/xdk.h"
 
 #include <GLES3/gl31.h>
@@ -51,6 +52,8 @@ typedef struct HleGlesVshProgram {
     GLuint program;
     GLint tex_loc[HLE_FF_STAGES];
     GLint has_tex_loc[HLE_FF_STAGES];
+    bool psh_active;
+    HlePshKey psh_key;
 } HleGlesVshProgram;
 
 typedef struct HleGlesAttrib {
@@ -590,14 +593,74 @@ static bool shader_make_es(const HleVshKey *key, const uint32_t *tokens,
     return true;
 }
 
+
+static bool shader_make_psh_es(const HlePshKey *key, char *source, size_t cap)
+{
+    unsigned unsupported = 0;
+    const size_t written = hle_psh_glsl(key, source, cap, &unsupported);
+    if (!written || written >= cap) {
+        GLES_LOGE("NV2A pixel shader translation failed");
+        return false;
+    }
+    if (!shader_replace(source, cap,
+                        "#version 450\\n#extension GL_EXT_nonuniform_qualifier : require\\n",
+                        "#version 320 es\\nprecision highp float;\\nprecision highp int;\\nprecision highp sampler2D;\\nprecision highp samplerCube;\\nprecision highp sampler3D;\\n")) {
+        GLES_LOGE("NV2A pixel shader has an unexpected GLSL version header");
+        return false;
+    }
+    if (!shader_replace(source, cap,
+                        "layout(set = 3, binding = 0, std430) readonly buffer Push",
+                        "layout(std140, binding = 1) uniform Push") &&
+        !shader_replace(source, cap,
+                        "layout(push_constant, std430) uniform Push",
+                        "layout(std140, binding = 1) uniform Push")) {
+        GLES_LOGE("NV2A pixel shader push block layout was not found");
+        return false;
+    }
+    if (!shader_replace(source, cap,
+                        "layout(set = 0, binding = 0) uniform texture2D uTex2D[];",
+                        "uniform sampler2D uTex2D[4];") ||
+        !shader_replace(source, cap,
+                        "layout(set = 0, binding = 1) uniform sampler uSmp[];\\n", "") ||
+        !shader_replace(source, cap,
+                        "layout(set = 0, binding = 2) uniform textureCube uTexCube[];",
+                        "uniform samplerCube uTexCube[4];") ||
+        !shader_replace(source, cap,
+                        "layout(set = 0, binding = 3) uniform texture3D uTex3D[];",
+                        "uniform sampler3D uTex3D[4];")) {
+        GLES_LOGE("NV2A pixel shader texture descriptors could not be adapted to GLES");
+        return false;
+    }
+    while (shader_replace(source, cap,
+                          "sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)])",
+                          "uTex2D[ti]")) {}
+    while (shader_replace(source, cap,
+                          "sampler2D(uTex2D[nonuniformEXT(ti)], uSmp[0])",
+                          "uTex2D[ti]")) {}
+    while (shader_replace(source, cap,
+                          "sampler3D(uTex3D[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)])",
+                          "uTex3D[ti]")) {}
+    while (shader_replace(source, cap,
+                          "samplerCube(uTexCube[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)])",
+                          "uTexCube[ti]")) {}
+    while (shader_replace(source, cap, "nonuniformEXT(", "(")) {}
+    if (unsupported) {
+        GLES_LOGI("NV2A GLES pixel shader has unsupported texture modes 0x%x", unsupported);
+    }
+    return true;
+}
+
 static GLuint vsh_program_get(uint64_t hash, const HleVshKey *key,
                               const uint32_t *tokens, uint32_t nslots,
+                              const HlePshKey *psh_key,
                               GLint tex_loc[HLE_FF_STAGES],
                               GLint has_tex_loc[HLE_FF_STAGES])
 {
     for (unsigned i = 0; i < HLE_GLES_MAX_VSH_PROGRAMS; i++) {
         HleGlesVshProgram *p = &g_vsh_programs[i];
-        if (p->alive && p->hash == hash && !memcmp(&p->key, key, sizeof(*key))) {
+        if (p->alive && p->hash == hash && p->psh_active == (psh_key != NULL) &&
+            !memcmp(&p->key, key, sizeof(*key)) &&
+            (!psh_key || !memcmp(&p->psh_key, psh_key, sizeof(*psh_key)))) {
             memcpy(tex_loc, p->tex_loc, sizeof(p->tex_loc));
             memcpy(has_tex_loc, p->has_tex_loc, sizeof(p->has_tex_loc));
             return p->program;
@@ -611,13 +674,18 @@ static GLuint vsh_program_get(uint64_t hash, const HleVshKey *key,
         return 0;
     }
 
-    char *fs_source = malloc(2048);
+    char *fs_source = malloc(HLE_GLES_VSH_SOURCE_BYTES);
     if (!fs_source) {
         free(vs_source);
         return 0;
     }
+    if (psh_key && !shader_make_psh_es(psh_key, fs_source, HLE_GLES_VSH_SOURCE_BYTES)) {
+        free(vs_source);
+        free(fs_source);
+        return 0;
+    }
     const char *flat = key->flat ? "flat " : "";
-    snprintf(fs_source, 2048,
+    if (!psh_key) snprintf(fs_source, HLE_GLES_VSH_SOURCE_BYTES,
         "#version 320 es\n"
         "precision highp float;\n"
         "precision highp int;\n"
@@ -674,16 +742,32 @@ static GLuint vsh_program_get(uint64_t hash, const HleVshKey *key,
 
     GLint samplers[HLE_FF_STAGES];
     GLint has_textures[HLE_FF_STAGES];
-    char uniform_name[32];
-    for (unsigned stage = 0; stage < HLE_FF_STAGES; stage++) {
-        snprintf(uniform_name, sizeof(uniform_name), "uTexture%u", stage);
-        samplers[stage] = glGetUniformLocation(program, uniform_name);
-        snprintf(uniform_name, sizeof(uniform_name), "uHasTexture%u", stage);
-        has_textures[stage] = glGetUniformLocation(program, uniform_name);
-        if (samplers[stage] < 0 || has_textures[stage] < 0) {
-            GLES_LOGE("NV2A GLES program lost stage-%u sampler uniforms", stage);
-            glDeleteProgram(program);
-            return 0;
+    if (psh_key) {
+        for (unsigned stage = 0; stage < HLE_FF_STAGES; stage++) {
+            samplers[stage] = has_textures[stage] = -1;
+        }
+        glUseProgram(program);
+        const GLint tex2d_units[HLE_FF_STAGES] = {0, 1, 2, 3};
+        const GLint cube_units[HLE_FF_STAGES] = {4, 5, 6, 7};
+        const GLint tex3d_units[HLE_FF_STAGES] = {8, 9, 10, 11};
+        GLint loc = glGetUniformLocation(program, "uTex2D[0]");
+        if (loc >= 0) glUniform1iv(loc, HLE_FF_STAGES, tex2d_units);
+        loc = glGetUniformLocation(program, "uTexCube[0]");
+        if (loc >= 0) glUniform1iv(loc, HLE_FF_STAGES, cube_units);
+        loc = glGetUniformLocation(program, "uTex3D[0]");
+        if (loc >= 0) glUniform1iv(loc, HLE_FF_STAGES, tex3d_units);
+    } else {
+        char uniform_name[32];
+        for (unsigned stage = 0; stage < HLE_FF_STAGES; stage++) {
+            snprintf(uniform_name, sizeof(uniform_name), "uTexture%u", stage);
+            samplers[stage] = glGetUniformLocation(program, uniform_name);
+            snprintf(uniform_name, sizeof(uniform_name), "uHasTexture%u", stage);
+            has_textures[stage] = glGetUniformLocation(program, uniform_name);
+            if (samplers[stage] < 0 || has_textures[stage] < 0) {
+                GLES_LOGE("NV2A GLES program lost stage-%u sampler uniforms", stage);
+                glDeleteProgram(program);
+                return 0;
+            }
         }
     }
 
@@ -691,7 +775,8 @@ static GLuint vsh_program_get(uint64_t hash, const HleVshKey *key,
                                                HLE_GLES_MAX_VSH_PROGRAMS];
     if (slot->alive && slot->program) glDeleteProgram(slot->program);
     *slot = (HleGlesVshProgram){ .alive = true, .hash = hash, .key = *key,
-                                 .program = program };
+                                 .program = program, .psh_active = psh_key != NULL };
+    if (psh_key) slot->psh_key = *psh_key;
     memcpy(slot->tex_loc, samplers, sizeof(samplers));
     memcpy(slot->has_tex_loc, has_textures, sizeof(has_textures));
     memcpy(tex_loc, samplers, sizeof(samplers));
@@ -880,6 +965,59 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
     memcpy(&push.fog[0], &g_draw_state.rs[94], sizeof(float));
     memcpy(&push.fog[1], &g_draw_state.rs[95], sizeof(float));
     memcpy(&push.fog[2], &g_draw_state.rs[96], sizeof(float));
+    HlePshKey psh_key;
+    const HlePshKey *active_psh = NULL;
+    if (g_draw_state.psh) {
+        enum {
+            RS_ALPHAFUNC = 58, RS_ALPHATESTENABLE = 60, RS_ALPHAREF = 61,
+            RS_SHADEMODE = 66, RS_FOGENABLE = 92, RS_FOGTABLEMODE = 93,
+            RS_SPECULARENABLE = 103, RS_POINTSPRITEENABLE = 118,
+            RS_TEXTUREFACTOR = 148,
+            TSS_ALPHAKILL = 11, TSS_BUMPENVMAT00 = 22, TSS_BUMPENVLSCALE = 26,
+        };
+        hle_psh_key(g_draw_state.rs, &psh_key);
+        psh_key.alpha_test = g_draw_state.rs[RS_ALPHATESTENABLE] != 0;
+        psh_key.alpha_func = g_draw_state.rs[RS_ALPHAFUNC] >= 0x200
+            ? (g_draw_state.rs[RS_ALPHAFUNC] - 0x200) & 7 : 7;
+        psh_key.flat = g_draw_state.rs[RS_SHADEMODE] == 0x1D00;
+        psh_key.fog = g_draw_state.rs[RS_FOGENABLE]
+            ? (g_draw_state.rs[RS_FOGTABLEMODE] & 3) + 1 : 0;
+        psh_key.fog_abs = (g_draw_state.rs[RS_FOGTABLEMODE] >> 8) & 1;
+        psh_key.specular = g_draw_state.rs[RS_SPECULARENABLE] != 0;
+        psh_key.point_sprite = draw->prim == 0 && g_draw_state.rs[RS_POINTSPRITEENABLE] != 0;
+        psh_key.wbuf = key.wbuf;
+        for (unsigned stage = 0; stage < HLE_FF_STAGES; stage++) {
+            if (draw->tex[stage] && g_draw_state.tss[stage][TSS_ALPHAKILL]) {
+                psh_key.alpha_kill |= 1u << stage;
+            }
+            push.tex[stage] = stage;
+            push.flags |= ((draw->tex_lin >> stage) & 1u) << stage;
+        }
+        push.tfactor = g_draw_state.rs[RS_TEXTUREFACTOR];
+        push.alpha_ref = (float)(g_draw_state.rs[RS_ALPHAREF] & 0xFFu) / 255.0f;
+        for (unsigned i = 0; i < 8; i++) {
+            push.psc[i] = g_draw_state.rs[HLE_PS_C0 + i];
+            push.psc[8 + i] = g_draw_state.rs[HLE_PS_C1 + i];
+        }
+        push.psc[16] = g_draw_state.rs[HLE_PS_FINAL_C0];
+        push.psc[17] = g_draw_state.rs[HLE_PS_FINAL_C1];
+        for (unsigned stage = 1; stage < HLE_FF_STAGES; stage++) {
+            const unsigned mode = (psh_key.tex_modes >> (5 * stage)) & 0x1Fu;
+            if (mode == HLE_PST_BUMPENVMAP || mode == HLE_PST_BUMPENVMAP_LUM) {
+                const uint32_t *t = g_draw_state.tss[stage];
+                uint32_t *mat = stage == 3 ? push.bump3 : &push.bump[2 * (stage - 1)];
+                mat[0] = (t[TSS_BUMPENVMAT00] & 0xFFFFu) |
+                         ((t[TSS_BUMPENVMAT00 + 1] & 0xFFFFu) << 16);
+                mat[1] = (t[TSS_BUMPENVMAT00 + 2] & 0xFFFFu) |
+                         ((t[TSS_BUMPENVMAT00 + 3] & 0xFFFFu) << 16);
+                if (stage < 3) {
+                    push.bumpl[stage - 1] = (t[TSS_BUMPENVLSCALE] & 0xFFFFu) |
+                        ((t[TSS_BUMPENVLSCALE + 1] & 0xFFFFu) << 16);
+                }
+            }
+        }
+        active_psh = &psh_key;
+    }
 
     glBindBuffer(GL_UNIFORM_BUFFER, g_vsh_constants_ubo);
     glBufferData(GL_UNIFORM_BUFFER, HLE_GLES_VSH_CONST_BYTES,
@@ -912,14 +1050,16 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
 
     GLint tex_loc[HLE_FF_STAGES], has_tex_loc[HLE_FF_STAGES];
     GLuint gl_program = vsh_program_get(draw->vsh, &key, program->tokens, program->nslots,
-                                        tex_loc, has_tex_loc);
+                                        active_psh, tex_loc, has_tex_loc);
     if (!gl_program) return true;
     glUseProgram(gl_program);
     for (unsigned stage = 0; stage < HLE_FF_STAGES; stage++) {
         const GLuint texture = draw->tex[stage]
             ? texture_handle(draw->tex[stage], NULL) : 0;
-        glUniform1i(tex_loc[stage], (GLint)stage);
-        glUniform1i(has_tex_loc[stage], texture ? 1 : 0);
+        if (!active_psh) {
+            glUniform1i(tex_loc[stage], (GLint)stage);
+            glUniform1i(has_tex_loc[stage], texture ? 1 : 0);
+        }
         glActiveTexture(GL_TEXTURE0 + stage);
         glBindTexture(GL_TEXTURE_2D, texture);
         if (texture) {
@@ -930,6 +1070,17 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
         } else {
             glBindSampler(stage, 0);
         }
+    }
+    if (active_psh) {
+        for (unsigned stage = 0; stage < HLE_FF_STAGES; stage++) {
+            glActiveTexture(GL_TEXTURE0 + 4 + stage);
+            glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+            glBindSampler(4 + stage, 0);
+            glActiveTexture(GL_TEXTURE0 + 8 + stage);
+            glBindTexture(GL_TEXTURE_3D, 0);
+            glBindSampler(8 + stage, 0);
+        }
+        glActiveTexture(GL_TEXTURE0);
     }
 
     if (g_bound_ds && g_draw_state.rs[143] != 0) {
