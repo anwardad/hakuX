@@ -369,8 +369,21 @@ bool nc_gles_game_draw(int width, int height)
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, width, height);
+
+    /* The Xbox command stream leaves viewport/scissor and other draw state
+     * on the shared context. The full-window presenter must not inherit that
+     * state: a guest scissor (including an empty clip rectangle) would clip
+     * both this clear and the presentation quad. */
+    glDisable(GL_SCISSOR_TEST);
+    glScissor(0, 0, width, height);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_TRUE);
     glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
     glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glActiveTexture(GL_TEXTURE0);
+    glBindSampler(0, 0);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
@@ -378,11 +391,15 @@ bool nc_gles_game_draw(int width, int height)
     const GLuint texture = hle_gles_surface_texture(surface);
     if (texture) {
         glUseProgram(g_game_program);
-        glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, texture);
         glUniform1i(g_game_sampler, 0);
         glBindVertexArray(g_game_vao);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+    static unsigned logged_present;
+    if (logged_present++ < 8) {
+        nc_log("hakuX-app", "GLES game: presenting surface %u texture %u (%dx%d)",
+               surface, texture, width, height);
     }
 
     const GLenum error = glGetError();
