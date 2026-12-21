@@ -835,6 +835,118 @@ static GLenum vsh_depth_func(uint32_t func)
     }
 }
 
+
+/* The Vulkan backend keys these same 5659 render states into its draw
+ * pipeline. Keep the GLES path on the same D3D state translation rather than
+ * forcing opaque, unstencilled, uncullled draws. */
+static GLenum vsh_blend_factor(uint32_t factor)
+{
+    switch (factor) {
+    case 0:      return GL_ZERO;
+    case 1:      return GL_ONE;
+    case 0x300:  return GL_SRC_COLOR;
+    case 0x301:  return GL_ONE_MINUS_SRC_COLOR;
+    case 0x302:  return GL_SRC_ALPHA;
+    case 0x303:  return GL_ONE_MINUS_SRC_ALPHA;
+    case 0x304:  return GL_DST_ALPHA;
+    case 0x305:  return GL_ONE_MINUS_DST_ALPHA;
+    case 0x306:  return GL_DST_COLOR;
+    case 0x307:  return GL_ONE_MINUS_DST_COLOR;
+    case 0x308:  return GL_SRC_ALPHA_SATURATE;
+    case 0x8001: return GL_CONSTANT_COLOR;
+    case 0x8002: return GL_ONE_MINUS_CONSTANT_COLOR;
+    case 0x8003: return GL_CONSTANT_ALPHA;
+    case 0x8004: return GL_ONE_MINUS_CONSTANT_ALPHA;
+    default:     return GL_ONE;
+    }
+}
+
+static GLenum vsh_blend_equation(uint32_t op)
+{
+    switch (op) {
+    case 0x800A: return GL_FUNC_SUBTRACT;
+    case 0x800B: return GL_FUNC_REVERSE_SUBTRACT;
+    case 0x8007: return GL_MIN;
+    case 0x8008: return GL_MAX;
+    case 0xF005: return GL_FUNC_REVERSE_SUBTRACT;
+    case 0xF006: return GL_FUNC_ADD;
+    default:     return GL_FUNC_ADD;
+    }
+}
+
+static GLenum vsh_stencil_op(uint32_t op)
+{
+    switch (op) {
+    case 0:      return GL_ZERO;
+    case 0x1E01: return GL_REPLACE;
+    case 0x1E02: return GL_INCR;
+    case 0x1E03: return GL_DECR;
+    case 0x150A: return GL_INVERT;
+    case 0x8507: return GL_INCR_WRAP;
+    case 0x8508: return GL_DECR_WRAP;
+    default:     return GL_KEEP;
+    }
+}
+
+static void vsh_apply_raster_state(void)
+{
+    const uint32_t *rs = g_draw_state.rs;
+
+    /* Colour write mask: the register array stores each D3D channel in a byte. */
+    const uint32_t cw = rs[67];
+    glColorMask((cw >> 16) & 1u ? GL_TRUE : GL_FALSE,
+                (cw >> 8) & 1u ? GL_TRUE : GL_FALSE,
+                cw & 1u ? GL_TRUE : GL_FALSE,
+                (cw >> 24) & 1u ? GL_TRUE : GL_FALSE);
+
+    /* Alpha blending and the Xbox blend constant. */
+    if (rs[59]) {
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(vsh_blend_factor(rs[62]), vsh_blend_factor(rs[63]),
+                            vsh_blend_factor(rs[62]), vsh_blend_factor(rs[63]));
+        glBlendEquation(vsh_blend_equation(rs[74]));
+        const uint32_t bc = rs[75];
+        glBlendColor(((bc >> 16) & 0xFFu) / 255.0f,
+                     ((bc >> 8) & 0xFFu) / 255.0f,
+                     (bc & 0xFFu) / 255.0f,
+                     ((bc >> 24) & 0xFFu) / 255.0f);
+    } else {
+        glDisable(GL_BLEND);
+    }
+
+    /* D3DCULL_* and D3DFRONTFACE use the same mapping as the Vulkan backend. */
+    const uint32_t cull = rs[147], front = rs[146];
+    glFrontFace(front == 0x901u ? GL_CCW : GL_CW);
+    if (!cull) {
+        glDisable(GL_CULL_FACE);
+    } else {
+        glCullFace(cull == front ? GL_FRONT : GL_BACK);
+        glEnable(GL_CULL_FACE);
+    }
+
+    /* Depth and stencil are stateful on the NV2A; do not silently discard
+     * stencil-tested passes as the first GLES prototype did. */
+    if (g_bound_ds && rs[143] != 0) {
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(vsh_depth_func(rs[57]));
+        glDepthMask(rs[64] ? GL_TRUE : GL_FALSE);
+    } else {
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+    }
+
+    if (g_bound_ds && rs[144] && hle_gles_surface_has_stencil(g_bound_ds)) {
+        glEnable(GL_STENCIL_TEST);
+        glStencilFunc(vsh_depth_func(rs[70]), rs[71] & 0xFFu, rs[72] & 0xFFu);
+        glStencilOp(vsh_stencil_op(rs[145]), vsh_stencil_op(rs[69]),
+                    vsh_stencil_op(rs[68]));
+        glStencilMask(rs[73] & 0xFFu);
+    } else {
+        glDisable(GL_STENCIL_TEST);
+        glStencilMask(0xFFu);
+    }
+}
+
 static bool command_draw_vsh(const HleCmdDraw *draw)
 {
     if (draw) {
@@ -1107,17 +1219,7 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
         glActiveTexture(GL_TEXTURE0);
     }
 
-    if (g_bound_ds && g_draw_state.rs[143] != 0) {
-        glEnable(GL_DEPTH_TEST);
-        glDepthFunc(vsh_depth_func(g_draw_state.rs[57]));
-        glDepthMask(g_draw_state.rs[64] ? GL_TRUE : GL_FALSE);
-    } else {
-        glDisable(GL_DEPTH_TEST);
-        glDepthMask(GL_TRUE);
-    }
-    glDisable(GL_STENCIL_TEST);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
+    vsh_apply_raster_state();
 
     if (indices) glDrawElements(topology, (GLsizei)draw->count, GL_UNSIGNED_SHORT, NULL);
     else glDrawArrays(topology, 0, (GLsizei)draw->count);
