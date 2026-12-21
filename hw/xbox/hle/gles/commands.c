@@ -280,6 +280,16 @@ uint64_t hle_gles_backend_swap_count(void)
     return g_swap_count;
 }
 
+uint64_t hle_gles_backend_draw_count(void)
+{
+    return g_draw_count;
+}
+
+uint32_t hle_gles_backend_bound_render_target(void)
+{
+    return g_bound_rt;
+}
+
 static bool command_device(const HleCmdDevice *c)
 {
     if (!c || !hle_gles_surface_init()) {
