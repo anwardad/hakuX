@@ -456,7 +456,7 @@ bool nc_gles_game_draw(int width, int height)
 
     const uint32_t surface = hle_gles_backend_front_surface();
     const GLuint texture = hle_gles_surface_texture(surface);
-    if (!g_game_surface_probe_done && hle_gles_backend_swap_count() >= 300) {
+    if (!g_game_surface_probe_done && hle_gles_backend_swap_count() >= 12) {
         g_game_surface_probe_done = true;
         probe_game_surface(surface, texture);
     }
