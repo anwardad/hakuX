@@ -603,8 +603,8 @@ static bool shader_make_psh_es(const HlePshKey *key, char *source, size_t cap)
         return false;
     }
     if (!shader_replace(source, cap,
-                        "#version 450\\n#extension GL_EXT_nonuniform_qualifier : require\\n",
-                        "#version 320 es\\nprecision highp float;\\nprecision highp int;\\nprecision highp sampler2D;\\nprecision highp samplerCube;\\nprecision highp sampler3D;\\n")) {
+                        "#version 450\n#extension GL_EXT_nonuniform_qualifier : require\n",
+                        "#version 320 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp samplerCube;\nprecision highp sampler3D;\n")) {
         GLES_LOGE("NV2A pixel shader has an unexpected GLSL version header");
         return false;
     }
@@ -621,7 +621,7 @@ static bool shader_make_psh_es(const HlePshKey *key, char *source, size_t cap)
                         "layout(set = 0, binding = 0) uniform texture2D uTex2D[];",
                         "uniform sampler2D uTex2D[4];") ||
         !shader_replace(source, cap,
-                        "layout(set = 0, binding = 1) uniform sampler uSmp[];\\n", "") ||
+                        "layout(set = 0, binding = 1) uniform sampler uSmp[];\n", "") ||
         !shader_replace(source, cap,
                         "layout(set = 0, binding = 2) uniform textureCube uTexCube[];",
                         "uniform samplerCube uTexCube[4];") ||
