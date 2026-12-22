@@ -55,7 +55,8 @@ static SDL_AtomicInt g_core_state; /* 0 booting, 1 running, -1 failed */
  * window swaps so the activity's existing FPS overlay reports real frames. */
 static SDL_AtomicInt g_gles_game_mode;
 static Uint64 g_gles_fps_window_start, g_gles_fps_last, g_gles_fps_window_frames;
-static float g_gles_fps, g_gles_avg_ms, g_gles_last_ms;
+/* Store milli-units in SDL atomics; Clang does not support atomic float ops. */
+static SDL_AtomicInt g_gles_fps_milli, g_gles_avg_ms_milli, g_gles_last_ms_milli;
 
 static void gles_game_frame_presented(void)
 {
@@ -68,7 +69,7 @@ static void gles_game_frame_presented(void)
     }
     if (g_gles_fps_last && now >= g_gles_fps_last) {
         const float ms = (float)(now - g_gles_fps_last) * 1000.0f / (float)frequency;
-        __atomic_store_n(&g_gles_last_ms, ms, __ATOMIC_RELAXED);
+        SDL_SetAtomicInt(&g_gles_last_ms_milli, (int)(ms * 1000.0f));
     }
     g_gles_fps_last = now;
     g_gles_fps_window_frames++;
@@ -77,9 +78,9 @@ static void gles_game_frame_presented(void)
     if (elapsed >= frequency / 2) {
         const float ms = (float)elapsed * 1000.0f / (float)frequency;
         const float frames = (float)g_gles_fps_window_frames;
-        __atomic_store_n(&g_gles_fps, frames * 1000.0f / ms, __ATOMIC_RELAXED);
-        __atomic_store_n(&g_gles_avg_ms, frames > 0.0f ? ms / frames : 0.0f,
-                         __ATOMIC_RELAXED);
+        SDL_SetAtomicInt(&g_gles_fps_milli, (int)(frames * 1000000.0f / ms));
+        SDL_SetAtomicInt(&g_gles_avg_ms_milli,
+                         (int)(frames > 0.0f ? ms * 1000.0f / frames : 0.0f));
         g_gles_fps_window_start = now;
         g_gles_fps_window_frames = 0;
     }
@@ -333,9 +334,9 @@ EXPORT JNIEXPORT jfloatArray JNICALL Java_com_rfandango_haku_1x_NativeCoreActivi
 {
     float v[4];
     if (SDL_GetAtomicInt(&g_gles_game_mode)) {
-        v[0] = __atomic_load_n(&g_gles_fps, __ATOMIC_RELAXED);
-        v[1] = __atomic_load_n(&g_gles_avg_ms, __ATOMIC_RELAXED);
-        v[2] = __atomic_load_n(&g_gles_last_ms, __ATOMIC_RELAXED);
+        v[0] = (float)SDL_GetAtomicInt(&g_gles_fps_milli) / 1000.0f;
+        v[1] = (float)SDL_GetAtomicInt(&g_gles_avg_ms_milli) / 1000.0f;
+        v[2] = (float)SDL_GetAtomicInt(&g_gles_last_ms_milli) / 1000.0f;
     } else {
         nc_present_stats(&v[0], &v[1], &v[2]);
     }
