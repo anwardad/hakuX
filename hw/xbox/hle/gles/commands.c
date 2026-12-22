@@ -696,10 +696,10 @@ static GLuint vsh_program_get(uint64_t hash, const HleVshKey *key,
     }
     if (solid_debug) {
         snprintf(fs_source, HLE_GLES_VSH_SOURCE_BYTES,
-            "#version 320 es\\n"
-            "precision highp float;\\n"
-            "layout(location=0) out vec4 oColor;\\n"
-            "void main() { oColor = vec4(1.0, 0.0, 1.0, 1.0); }\\n");
+            "#version 320 es\n"
+            "precision highp float;\n"
+            "layout(location=0) out vec4 oColor;\n"
+            "void main() { oColor = vec4(1.0, 0.0, 1.0, 1.0); }\n");
         GLES_LOGI("GLES diagnostic: using solid magenta fragment shader for initial VSH draws");
     } else if (psh_key &&
                !shader_make_psh_es(psh_key, fs_source, HLE_GLES_VSH_SOURCE_BYTES)) {
