@@ -108,6 +108,7 @@ static uint64_t g_swap_count;
 static bool g_backend_active;
 static uint64_t g_total_commands;
 static uint64_t g_draw_count;
+static uint64_t g_vsh_draw_count;
 static HleArena g_upload_alloc;
 static uint8_t *g_upload_map;
 static HleCmdState g_draw_state;
@@ -1202,7 +1203,7 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
     GLint tex_loc[HLE_FF_STAGES], has_tex_loc[HLE_FF_STAGES];
     /* First 64 draws use a diagnostic fragment shader and neutral raster
      * state. This separates vertex/FBO coverage from pixel-combiner issues. */
-    const bool solid_debug = g_draw_count < 64;
+    const bool solid_debug = g_vsh_draw_count < 64;
     GLuint gl_program = vsh_program_get(draw->vsh, &key, program->tokens, program->nslots,
                                         active_psh, solid_debug, tex_loc, has_tex_loc);
     if (!gl_program) {
@@ -1257,9 +1258,9 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
         glGetIntegerv(GL_SCISSOR_BOX, scissor_box);
         glGetIntegerv(GL_DEPTH_FUNC, &depth_func);
         glGetBooleanv(GL_COLOR_WRITEMASK, color_mask);
-        if (g_draw_count < 8) {
+        if (g_vsh_draw_count < 8) {
             GLES_LOGI("GLES pre-override state: draw=%llu fbo=%d fbo_status=0x%04x rt=%u ds=%u cw=%08x color=%u%u%u%u viewport=%d,%d %dx%d scissor=%u box=%d,%d %dx%d depth=%u func=0x%x stencil=%u cull=%u",
-                      (unsigned long long)g_draw_count, fbo,
+                      (unsigned long long)g_vsh_draw_count, fbo,
                       glCheckFramebufferStatus(GL_FRAMEBUFFER), g_bound_rt, g_bound_ds,
                       g_draw_state.rs[67], color_mask[0], color_mask[1], color_mask[2], color_mask[3],
                       viewport[0], viewport[1], viewport[2], viewport[3],
@@ -1285,6 +1286,7 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
         return false;
     }
     g_draw_count++;
+    g_vsh_draw_count++;
     if (g_draw_count <= 8) {
         GLES_LOGI("NV2A VSH draw %llu executed: hash=%016llx count=%u textures=%u/%u/%u/%u",
                   (unsigned long long)g_draw_count, (unsigned long long)draw->vsh,
