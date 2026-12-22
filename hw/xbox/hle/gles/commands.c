@@ -1219,11 +1219,22 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
         const uint8_t debug = psh_debug_mode();
         if (debug) {
             psh_key.debug = debug;
-            if (debug == 16) {
-                /* Raw stage-0 sampling is useful even when the texture alpha is zero. */
-                psh_key.alpha_test = 0;
-                psh_key.alpha_kill = 0;
-            }
+            /* A diagnostic view must expose its value even when the game's
+             * alpha test / texture alpha-kill would discard the fragment. */
+            psh_key.alpha_test = 0;
+            psh_key.alpha_kill = 0;
+        }
+        static unsigned logged_psh_state;
+        if (logged_psh_state < 8) {
+            GLES_LOGI("PSH state %u: count=%08x tex_modes=%05x rgb_in0=%08x rgb_out0=%08x alpha_in0=%08x alpha_out0=%08x final=%08x/%08x c0=%08x c1=%08x alpha_test=%u func=%u ref=%u spec=%u",
+                      logged_psh_state + 1, g_draw_state.rs[HLE_PS_COUNT],
+                      g_draw_state.rs[HLE_PS_TEXMODES], g_draw_state.rs[HLE_PS_RGB_IN],
+                      g_draw_state.rs[HLE_PS_RGB_OUT], g_draw_state.rs[HLE_PS_ALPHA_IN],
+                      g_draw_state.rs[HLE_PS_ALPHA_OUT], g_draw_state.rs[HLE_PS_FINAL_ABCD],
+                      g_draw_state.rs[HLE_PS_FINAL_EFG], g_draw_state.rs[HLE_PS_C0],
+                      g_draw_state.rs[HLE_PS_C1], psh_key.alpha_test, psh_key.alpha_func,
+                      g_draw_state.rs[61] & 0xFFu, psh_key.specular);
+            logged_psh_state++;
         }
         active_psh = &psh_key;
     }
