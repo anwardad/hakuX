@@ -663,8 +663,8 @@ static bool shader_make_psh_es(const HlePshKey *key, char *source, size_t cap)
                           "samplerCube(uTexCube[nonuniformEXT(ti)], uSmp[nonuniformEXT(si)])",
                           "uTexCube[ti]")) {}
     while (shader_replace(source, cap, "nonuniformEXT(", "(")) {}
-    GLES_LOGI("generated NV2A GLES pixel shader: combiners=%u tex_modes=%05x dot_map=%03x input_tex=%06x unsupported=%x",
-              key->count & 0xFFu, key->tex_modes, key->dot_map, key->input_tex, unsupported);
+    GLES_LOGI("generated NV2A GLES pixel shader: combiners=%u tex_modes=%05x dot_map=%03x input_tex=%06x unsupported=%x debug=%u",
+              key->count & 0xFFu, key->tex_modes, key->dot_map, key->input_tex, unsupported, key->debug);
     if (unsupported) {
         GLES_LOGI("NV2A GLES pixel shader has unsupported texture modes 0x%x", unsupported);
     }
@@ -1187,6 +1187,11 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
                 }
             }
         }
+        /* TEMP GLES diagnostic: output the raw stage-0 texture sample.
+         * Bypass alpha discard so a transparent/incorrect alpha cannot hide it. */
+        psh_key.debug = 16; /* psh.c: t0s, the stage-0 texel before combiners */
+        psh_key.alpha_test = 0;
+        psh_key.alpha_kill = 0;
         active_psh = &psh_key;
     }
 
@@ -1220,9 +1225,9 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
     glBindBufferBase(GL_UNIFORM_BUFFER, 1, g_vsh_push_ubo);
 
     GLint tex_loc[HLE_FF_STAGES], has_tex_loc[HLE_FF_STAGES];
-    /* First 64 draws use a diagnostic fragment shader and neutral raster
-     * state. This separates vertex/FBO coverage from pixel-combiner issues. */
-    const bool solid_debug = g_vsh_draw_count < 64;
+    /* TEMP diagnostic: run the real PSH in raw stage-0 sample mode. */
+    const bool solid_debug = false;
+    const bool psh_sample_debug = active_psh && active_psh->debug == 16;
     GLuint gl_program = vsh_program_get(draw->vsh, &key, program->tokens, program->nslots,
                                         active_psh, solid_debug, tex_loc, has_tex_loc);
     if (!gl_program) {
@@ -1265,8 +1270,8 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
 
     vsh_apply_raster_state();
 
-    if (solid_debug) {
-        if (!g_solid_debug_surface) g_solid_debug_surface = g_bound_rt;
+    if (solid_debug || psh_sample_debug) {
+        if (solid_debug && !g_solid_debug_surface) g_solid_debug_surface = g_bound_rt;
         GLint fbo = 0, viewport[4] = {0}, scissor_box[4] = {0}, depth_func = 0;
         GLboolean color_mask[4] = {GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE};
         const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
