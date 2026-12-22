@@ -1039,6 +1039,7 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
     }
 
     uint32_t vertex_count = draw->count;
+    uint32_t max_index = 0;
     uint64_t index_bytes = 0;
     const uint16_t *indices = NULL;
     if (draw->ib_off != UINT32_MAX) {
@@ -1050,7 +1051,6 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
             return true;
         }
         indices = (const uint16_t *)(const void *)(g_upload_map + index_off);
-        uint32_t max_index = 0;
         for (uint32_t i = 0; i < draw->count; i++) {
             const uint16_t index = hle_lduw_le(g_upload_map + index_off + i * sizeof(uint16_t));
             if (index > max_index) max_index = index;
@@ -1058,6 +1058,19 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
         vertex_count = max_index + 1;
     }
     if (!vertex_count) return true;
+
+    if (g_vsh_draw_count < 8) {
+        const uint32_t pos_attr = draw->attr[0];
+        const uint32_t pos_binding = (pos_attr >> 8) & 0xFFu;
+        const uint32_t pos_stride = pos_binding < draw->nbind
+            ? draw->bind_stride[pos_binding] : 0;
+        const uint32_t pos_offset = pos_binding < draw->nbind
+            ? draw->bind_off[pos_binding] : 0;
+        GLES_LOGI("GLES VSH geometry: draw=%llu prim=%u topology=0x%x count=%u indexed=%u max_index=%u vertices=%u inputs=0x%04x pos_attr=0x%08x pos_binding=%u pos_stride=%u pos_off=%u",
+                  (unsigned long long)g_vsh_draw_count, draw->prim, topology,
+                  draw->count, indices != NULL, max_index, vertex_count, key.in_mask,
+                  pos_attr, pos_binding, pos_stride, pos_offset);
+    }
 
     uint32_t strides[HLE_DRAW_MAX_BIND] = {0};
     glBindVertexArray(g_draw_vao);
