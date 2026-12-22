@@ -50,6 +50,41 @@ static NcCore g_core;
 static int g_disc_fd = -1;
 static SDL_AtomicInt g_core_state; /* 0 booting, 1 running, -1 failed */
 
+/* The GLES-game path presents with SDL_GL_SwapWindow, not the Vulkan
+ * presenter in native/app/present.c. Keep the same FPS statistics for its
+ * window swaps so the activity's existing FPS overlay reports real frames. */
+static SDL_AtomicInt g_gles_game_mode;
+static Uint64 g_gles_fps_window_start, g_gles_fps_last, g_gles_fps_window_frames;
+static float g_gles_fps, g_gles_avg_ms, g_gles_last_ms;
+
+static void gles_game_frame_presented(void)
+{
+    const Uint64 now = SDL_GetPerformanceCounter();
+    const Uint64 frequency = SDL_GetPerformanceFrequency();
+    if (!frequency) return;
+
+    if (!g_gles_fps_window_start) {
+        g_gles_fps_window_start = now;
+    }
+    if (g_gles_fps_last && now >= g_gles_fps_last) {
+        const float ms = (float)(now - g_gles_fps_last) * 1000.0f / (float)frequency;
+        __atomic_store_n(&g_gles_last_ms, ms, __ATOMIC_RELAXED);
+    }
+    g_gles_fps_last = now;
+    g_gles_fps_window_frames++;
+
+    const Uint64 elapsed = now - g_gles_fps_window_start;
+    if (elapsed >= frequency / 2) {
+        const float ms = (float)elapsed * 1000.0f / (float)frequency;
+        const float frames = (float)g_gles_fps_window_frames;
+        __atomic_store_n(&g_gles_fps, frames * 1000.0f / ms, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_gles_avg_ms, frames > 0.0f ? ms / frames : 0.0f,
+                         __ATOMIC_RELAXED);
+        g_gles_fps_window_start = now;
+        g_gles_fps_window_frames = 0;
+    }
+}
+
 /* The on-screen controller's state (NativeCoreActivity.nativeSetOverlayPad). */
 static pthread_mutex_t g_overlay_lock = PTHREAD_MUTEX_INITIALIZER;
 static NcPadState g_overlay;
@@ -297,7 +332,13 @@ EXPORT JNIEXPORT jfloatArray JNICALL Java_com_rfandango_haku_1x_NativeCoreActivi
                                                                                                     jclass cls)
 {
     float v[4];
-    nc_present_stats(&v[0], &v[1], &v[2]);
+    if (SDL_AtomicGet(&g_gles_game_mode)) {
+        v[0] = __atomic_load_n(&g_gles_fps, __ATOMIC_RELAXED);
+        v[1] = __atomic_load_n(&g_gles_avg_ms, __ATOMIC_RELAXED);
+        v[2] = __atomic_load_n(&g_gles_last_ms, __ATOMIC_RELAXED);
+    } else {
+        nc_present_stats(&v[0], &v[1], &v[2]);
+    }
     v[3] = nc_hle_pb_active() ? 1.0f : 0.0f;
     jfloatArray a = (*env)->NewFloatArray(env, 4);
     if (a) {
@@ -532,6 +573,7 @@ EXPORT int SDL_main(int argc, char *argv[])
     const bool gles_smoke = !strcmp(renderer, "gles-smoke");
     const bool gles_game = !strcmp(renderer, "gles-game");
     const bool gles_mode = gles_smoke || gles_game;
+    SDL_AtomicSet(&g_gles_game_mode, gles_game ? 1 : 0);
     if (gles_smoke) {
         nc_log("hakuX-app", "renderer: GLES smoke-test mode requested; Xbox HLE is not started");
     } else if (gles_game) {
@@ -731,6 +773,7 @@ EXPORT int SDL_main(int argc, char *argv[])
                 SDL_Delay(16);
             } else {
                 SDL_GL_SwapWindow(win);
+                if (gles_game) gles_game_frame_presented();
             }
         } else {
             if (!nc_present_frame(nw)) {
