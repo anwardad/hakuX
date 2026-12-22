@@ -85,6 +85,11 @@ class AppPrefs(context: Context) {
     get() = sp.getBoolean(NativeCoreActivity.PREF_SHOW_HITCHES, true)
     set(value) = sp.edit { putBoolean(NativeCoreActivity.PREF_SHOW_HITCHES, value) }
 
+  /** Renderer used for the next game start. GLES is experimental; Vulkan remains the default. */
+  var renderer: String
+    get() = sp.getString(KEY_RENDERER, RENDERER_VULKAN) ?: RENDERER_VULKAN
+    set(value) = sp.edit { putString(KEY_RENDERER, if (value == RENDERER_GLES) RENDERER_GLES else RENDERER_VULKAN) }
+
   /** The HLE GPU's render scale, 1-4x the title's resolution (read at game start). */
   var renderScale: Int
     get() = sp.getInt(NativeCoreActivity.PREF_SCALE, NativeCoreActivity.DEFAULT_SCALE)
@@ -271,6 +276,9 @@ class AppPrefs(context: Context) {
     private const val KEY_LANGUAGE = "console_language"
     const val LANG_AUTO = "auto"
     private const val KEY_CLOCK_OFFSET = "console_clock_offset"
+    private const val KEY_RENDERER = "graphics_renderer"
+    const val RENDERER_VULKAN = "vulkan"
+    const val RENDERER_GLES = "gles"
 
     /** The Xbox's languages, in XC_LANGUAGE order (1 English ... 9 Portuguese). */
     val XBOX_LANGUAGES = listOf("en", "ja", "de", "fr", "es", "it", "ko", "zh", "pt")

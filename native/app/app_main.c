@@ -570,7 +570,18 @@ EXPORT int SDL_main(int argc, char *argv[])
     make_hdd(hdd);
     nc_io_set_hdd_root(hdd);
     char renderer[PROP_VALUE_MAX] = "";
-    hle_prop_get("debug.hakux.renderer", renderer);
+    /* The app's persistent setting is passed as renderer=gles|vulkan. A
+     * non-empty debug property deliberately remains an override for testing. */
+    for (int i = 3; i < argc; i++) {
+        if (!strncmp(argv[i], "renderer=", 9)) {
+            snprintf(renderer, sizeof(renderer), "%s",
+                     !strcmp(argv[i] + 9, "gles") ? "gles-game" : "");
+        }
+    }
+    char debug_renderer[PROP_VALUE_MAX] = "";
+    if (hle_prop_get("debug.hakux.renderer", debug_renderer) > 0 && debug_renderer[0]) {
+        snprintf(renderer, sizeof(renderer), "%s", debug_renderer);
+    }
     const bool gles_smoke = !strcmp(renderer, "gles-smoke");
     const bool gles_game = !strcmp(renderer, "gles-game");
     const bool gles_mode = gles_smoke || gles_game;

@@ -91,6 +91,8 @@ fun SettingsScreen(
   var fxaa by remember { mutableStateOf(prefs.fxaa) }
   var upscale by remember { mutableStateOf(prefs.upscaleFilter) }
   var upscaleDialog by remember { mutableStateOf(false) }
+  var renderer by remember { mutableStateOf(prefs.renderer) }
+  var rendererDialog by remember { mutableStateOf(false) }
   var format by remember { mutableStateOf(prefs.screenFormat) }
   var p480 by remember { mutableStateOf(prefs.video480p) }
   var p720 by remember { mutableStateOf(prefs.video720p) }
@@ -291,6 +293,13 @@ fun SettingsScreen(
 
       Section(stringResource(R.string.settings_section_graphics))
       ListItem(
+        headlineContent = { Text(stringResource(R.string.settings_renderer)) },
+        supportingContent = {
+          Text(stringResource(rendererLabel(renderer)) + ". " + stringResource(R.string.settings_applies_next_start))
+        },
+        modifier = Modifier.clickable { rendererDialog = true },
+      )
+      ListItem(
         headlineContent = { Text(stringResource(R.string.settings_scale)) },
         supportingContent = {
           Text(
@@ -435,6 +444,15 @@ fun SettingsScreen(
       onDismiss = { aspectDialog = false },
     )
   }
+  if (rendererDialog) {
+    ChoiceDialog(
+      title = stringResource(R.string.settings_renderer),
+      options = RENDERERS.map { it to stringResource(rendererLabel(it)) },
+      current = renderer,
+      onPick = { renderer = it; prefs.renderer = it; rendererDialog = false },
+      onDismiss = { rendererDialog = false },
+    )
+  }
   if (upscaleDialog) {
     ChoiceDialog(
       title = stringResource(R.string.settings_upscale),
@@ -480,6 +498,14 @@ fun SettingsScreen(
 
 /** The app's themes: the phone's, light, dark. */
 private val THEMES = listOf(AppPrefs.THEME_SYSTEM, AppPrefs.THEME_LIGHT, AppPrefs.THEME_DARK)
+
+/** Renderers offered by the experimental Android build. */
+private val RENDERERS = listOf(AppPrefs.RENDERER_VULKAN, AppPrefs.RENDERER_GLES)
+
+private fun rendererLabel(value: String) = when (value) {
+  AppPrefs.RENDERER_GLES -> R.string.settings_renderer_gles
+  else -> R.string.settings_renderer_vulkan
+}
 
 private fun themeLabel(value: String) = when (value) {
   AppPrefs.THEME_LIGHT -> R.string.settings_theme_light

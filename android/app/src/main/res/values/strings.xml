@@ -169,6 +169,9 @@
   <string name="settings_theme_light">Light</string>
   <string name="settings_theme_dark">Dark</string>
   <string name="settings_section_graphics">Graphics</string>
+  <string name="settings_renderer">Graphics renderer</string>
+  <string name="settings_renderer_vulkan">Vulkan</string>
+  <string name="settings_renderer_gles">OpenGL ES (experimental)</string>
   <string name="settings_section_logs">Logs</string>
   <string name="settings_export_logs">Export logs</string>
   <string name="settings_export_logs_desc">The logs of this app session and the four before it, as one ZIP in a folder you choose. Attach it when you report a problem.</string>

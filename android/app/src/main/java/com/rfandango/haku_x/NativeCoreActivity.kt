@@ -236,6 +236,8 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     }
     /* The app's settings, under this game's overrides. */
     val settings = RunSettings(AppPrefs(this), gameOverrides())
+    /* The graphics API is selected in Settings and takes effect on this new core process. */
+    args += "renderer=${AppPrefs(this).renderer}"
     /* Every frame presented at once, no vblank wait: on by default. */
     if (settings.uncapped) {
       args += "uncap"
