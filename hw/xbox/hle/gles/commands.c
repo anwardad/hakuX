@@ -17,6 +17,7 @@
 #include "hw/xbox/hle/shader/vsh.h"
 #include "hw/xbox/hle/shader/ffhw.h"
 #include "hw/xbox/hle/shader/psh.h"
+#include "hw/xbox/hle/prop.h"
 #include "hw/xbox/hle/tex/xdk.h"
 
 #include <GLES3/gl31.h>
@@ -27,7 +28,7 @@
 #define GLES_LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define GLES_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
-#define HLE_GLES_UPLOAD_BYTES (32u << 20)
+#define HLE_GLES_UPLOAD_BYTES (64u << 20)
 #define HLE_GLES_MAX_TEXTURES 2048
 #define HLE_GLES_MAX_VSH 1024
 #define HLE_GLES_MAX_VSH_PROGRAMS 512
@@ -126,6 +127,32 @@ static GLint g_draw_mvp_loc = -1;
 static GLint g_draw_use_mvp_loc = -1;
 static GLuint g_vsh_constants_ubo;
 static GLuint g_vsh_push_ubo;
+
+static bool g_psh_debug_mode_checked;
+static uint8_t g_psh_debug_mode;
+
+/* Keep the PSH debug views available without forcing them on normal draws.
+ * Set debug.hakux.pshdebug to 1..24 before launching the app to select a view. */
+static uint8_t psh_debug_mode(void)
+{
+    if (!g_psh_debug_mode_checked) {
+        char value[PROP_VALUE_MAX];
+        const int length = hle_prop_get("debug.hakux.pshdebug", value);
+        if (length > 0) {
+            char *end = NULL;
+            const long mode = strtol(value, &end, 10);
+            if (end != value && !*end && mode > 0 && mode <= 24) {
+                g_psh_debug_mode = (uint8_t)mode;
+            }
+        }
+        g_psh_debug_mode_checked = true;
+        if (g_psh_debug_mode) {
+            GLES_LOGI("NV2A GLES PSH diagnostic mode %u enabled by debug.hakux.pshdebug",
+                      g_psh_debug_mode);
+        }
+    }
+    return g_psh_debug_mode;
+}
 
 static GLuint draw_shader(GLenum type, const char *source)
 {
@@ -253,7 +280,7 @@ bool hle_gles_commands_init(void)
         return false;
     }
     g_initialized = true;
-    GLES_LOGI("GLES command consumer ready (front-end ring, 32 MiB upload arena, context thread)");
+    GLES_LOGI("GLES command consumer ready (front-end ring, 64 MiB upload arena, context thread)");
     return true;
 }
 
@@ -1187,11 +1214,17 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
                 }
             }
         }
-        /* TEMP GLES diagnostic: output the raw stage-0 texture sample.
-         * Bypass alpha discard so a transparent/incorrect alpha cannot hide it. */
-        psh_key.debug = 16; /* psh.c: t0s, the stage-0 texel before combiners */
-        psh_key.alpha_test = 0;
-        psh_key.alpha_kill = 0;
+        /* Normal rendering uses the Xbox pixel-shader combiners. Diagnostic
+         * views are opt-in so they cannot replace game output in ordinary runs. */
+        const uint8_t debug = psh_debug_mode();
+        if (debug) {
+            psh_key.debug = debug;
+            if (debug == 16) {
+                /* Raw stage-0 sampling is useful even when the texture alpha is zero. */
+                psh_key.alpha_test = 0;
+                psh_key.alpha_kill = 0;
+            }
+        }
         active_psh = &psh_key;
     }
 
