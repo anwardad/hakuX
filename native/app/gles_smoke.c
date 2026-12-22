@@ -488,15 +488,20 @@ bool nc_gles_game_draw(int width, int height)
     const GLuint texture = hle_gles_surface_texture(surface);
     const uint64_t successful_draws = hle_gles_backend_draw_count();
     const uint32_t target_surface = hle_gles_backend_bound_render_target();
+    const uint32_t diagnostic_surface = hle_gles_backend_solid_debug_surface();
     if (!g_game_surface_probe_done && successful_draws >= 64) {
         g_game_surface_probe_done = true;
         nc_log("hakuX-app",
-               "GLES source probe trigger: successful_vsh_draws=%llu swaps=%llu front=%u target=%u",
+               "GLES source probe trigger: successful_vsh_draws=%llu swaps=%llu front=%u target=%u diagnostic=%u",
                (unsigned long long)successful_draws,
-               (unsigned long long)hle_gles_backend_swap_count(), surface, target_surface);
+               (unsigned long long)hle_gles_backend_swap_count(), surface, target_surface, diagnostic_surface);
         probe_game_surface(surface, texture);
         if (target_surface && target_surface != surface) {
             probe_game_surface(target_surface, hle_gles_surface_texture(target_surface));
+        }
+        if (diagnostic_surface && diagnostic_surface != surface &&
+            diagnostic_surface != target_surface) {
+            probe_game_surface(diagnostic_surface, hle_gles_surface_texture(diagnostic_surface));
         }
     }
     if (texture) {
