@@ -332,7 +332,7 @@ EXPORT JNIEXPORT jfloatArray JNICALL Java_com_rfandango_haku_1x_NativeCoreActivi
                                                                                                     jclass cls)
 {
     float v[4];
-    if (SDL_AtomicGet(&g_gles_game_mode)) {
+    if (SDL_GetAtomicInt(&g_gles_game_mode)) {
         v[0] = __atomic_load_n(&g_gles_fps, __ATOMIC_RELAXED);
         v[1] = __atomic_load_n(&g_gles_avg_ms, __ATOMIC_RELAXED);
         v[2] = __atomic_load_n(&g_gles_last_ms, __ATOMIC_RELAXED);
@@ -573,7 +573,7 @@ EXPORT int SDL_main(int argc, char *argv[])
     const bool gles_smoke = !strcmp(renderer, "gles-smoke");
     const bool gles_game = !strcmp(renderer, "gles-game");
     const bool gles_mode = gles_smoke || gles_game;
-    SDL_AtomicSet(&g_gles_game_mode, gles_game ? 1 : 0);
+    SDL_SetAtomicInt(&g_gles_game_mode, gles_game ? 1 : 0);
     if (gles_smoke) {
         nc_log("hakuX-app", "renderer: GLES smoke-test mode requested; Xbox HLE is not started");
     } else if (gles_game) {
