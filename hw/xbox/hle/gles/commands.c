@@ -53,6 +53,7 @@ typedef struct HleGlesVshProgram {
     GLint tex_loc[HLE_FF_STAGES];
     GLint has_tex_loc[HLE_FF_STAGES];
     bool psh_active;
+    bool solid_debug;
     HlePshKey psh_key;
 } HleGlesVshProgram;
 
@@ -665,13 +666,14 @@ static bool shader_make_psh_es(const HlePshKey *key, char *source, size_t cap)
 
 static GLuint vsh_program_get(uint64_t hash, const HleVshKey *key,
                               const uint32_t *tokens, uint32_t nslots,
-                              const HlePshKey *psh_key,
+                              const HlePshKey *psh_key, bool solid_debug,
                               GLint tex_loc[HLE_FF_STAGES],
                               GLint has_tex_loc[HLE_FF_STAGES])
 {
     for (unsigned i = 0; i < HLE_GLES_MAX_VSH_PROGRAMS; i++) {
         HleGlesVshProgram *p = &g_vsh_programs[i];
         if (p->alive && p->hash == hash && p->psh_active == (psh_key != NULL) &&
+            p->solid_debug == solid_debug &&
             !memcmp(&p->key, key, sizeof(*key)) &&
             (!psh_key || !memcmp(&p->psh_key, psh_key, sizeof(*psh_key)))) {
             memcpy(tex_loc, p->tex_loc, sizeof(p->tex_loc));
@@ -692,13 +694,21 @@ static GLuint vsh_program_get(uint64_t hash, const HleVshKey *key,
         free(vs_source);
         return 0;
     }
-    if (psh_key && !shader_make_psh_es(psh_key, fs_source, HLE_GLES_VSH_SOURCE_BYTES)) {
+    if (solid_debug) {
+        snprintf(fs_source, HLE_GLES_VSH_SOURCE_BYTES,
+            "#version 320 es\\n"
+            "precision highp float;\\n"
+            "layout(location=0) out vec4 oColor;\\n"
+            "void main() { oColor = vec4(1.0, 0.0, 1.0, 1.0); }\\n");
+        GLES_LOGI("GLES diagnostic: using solid magenta fragment shader for initial VSH draws");
+    } else if (psh_key &&
+               !shader_make_psh_es(psh_key, fs_source, HLE_GLES_VSH_SOURCE_BYTES)) {
         free(vs_source);
         free(fs_source);
         return 0;
     }
     const char *flat = key->flat ? "flat " : "";
-    if (!psh_key) snprintf(fs_source, HLE_GLES_VSH_SOURCE_BYTES,
+    if (!psh_key && !solid_debug) snprintf(fs_source, HLE_GLES_VSH_SOURCE_BYTES,
         "#version 320 es\n"
         "precision highp float;\n"
         "precision highp int;\n"
@@ -788,7 +798,8 @@ static GLuint vsh_program_get(uint64_t hash, const HleVshKey *key,
                                                HLE_GLES_MAX_VSH_PROGRAMS];
     if (slot->alive && slot->program) glDeleteProgram(slot->program);
     *slot = (HleGlesVshProgram){ .alive = true, .hash = hash, .key = *key,
-                                 .program = program, .psh_active = psh_key != NULL };
+                                 .program = program, .psh_active = psh_key != NULL,
+                                 .solid_debug = solid_debug };
     if (psh_key) slot->psh_key = *psh_key;
     memcpy(slot->tex_loc, samplers, sizeof(samplers));
     memcpy(slot->has_tex_loc, has_textures, sizeof(has_textures));
@@ -1189,8 +1200,11 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
     glBindBufferBase(GL_UNIFORM_BUFFER, 1, g_vsh_push_ubo);
 
     GLint tex_loc[HLE_FF_STAGES], has_tex_loc[HLE_FF_STAGES];
+    /* First 64 draws use a diagnostic fragment shader and neutral raster
+     * state. This separates vertex/FBO coverage from pixel-combiner issues. */
+    const bool solid_debug = g_draw_count < 64;
     GLuint gl_program = vsh_program_get(draw->vsh, &key, program->tokens, program->nslots,
-                                        active_psh, tex_loc, has_tex_loc);
+                                        active_psh, solid_debug, tex_loc, has_tex_loc);
     if (!gl_program) {
         if (active_psh) {
             GLES_LOGE("VSH draw skipped: pixel-shader program creation failed (vsh=%016llx)",
@@ -1230,6 +1244,36 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
     }
 
     vsh_apply_raster_state();
+
+    if (solid_debug) {
+        GLint fbo = 0, viewport[4] = {0}, scissor_box[4] = {0}, depth_func = 0;
+        GLboolean color_mask[4] = {GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE};
+        const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+        const GLboolean depth = glIsEnabled(GL_DEPTH_TEST);
+        const GLboolean stencil = glIsEnabled(GL_STENCIL_TEST);
+        const GLboolean cull = glIsEnabled(GL_CULL_FACE);
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        glGetIntegerv(GL_SCISSOR_BOX, scissor_box);
+        glGetIntegerv(GL_DEPTH_FUNC, &depth_func);
+        glGetBooleanv(GL_COLOR_WRITEMASK, color_mask);
+        if (g_draw_count < 8) {
+            GLES_LOGI("GLES pre-override state: draw=%llu fbo=%d fbo_status=0x%04x rt=%u ds=%u cw=%08x color=%u%u%u%u viewport=%d,%d %dx%d scissor=%u box=%d,%d %dx%d depth=%u func=0x%x stencil=%u cull=%u",
+                      (unsigned long long)g_draw_count, fbo,
+                      glCheckFramebufferStatus(GL_FRAMEBUFFER), g_bound_rt, g_bound_ds,
+                      g_draw_state.rs[67], color_mask[0], color_mask[1], color_mask[2], color_mask[3],
+                      viewport[0], viewport[1], viewport[2], viewport[3],
+                      scissor, scissor_box[0], scissor_box[1], scissor_box[2], scissor_box[3],
+                      depth, depth_func, stencil, cull);
+        }
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_BLEND);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDepthMask(GL_TRUE);
+    }
 
     if (indices) glDrawElements(topology, (GLsizei)draw->count, GL_UNSIGNED_SHORT, NULL);
     else glDrawArrays(topology, 0, (GLsizei)draw->count);
