@@ -109,6 +109,7 @@ static bool g_backend_active;
 static uint64_t g_total_commands;
 static uint64_t g_draw_count;
 static uint64_t g_vsh_draw_count;
+static uint32_t g_solid_debug_surface;
 static HleArena g_upload_alloc;
 static uint8_t *g_upload_map;
 static HleCmdState g_draw_state;
@@ -290,6 +291,11 @@ uint64_t hle_gles_backend_draw_count(void)
 uint32_t hle_gles_backend_bound_render_target(void)
 {
     return g_bound_rt;
+}
+
+uint32_t hle_gles_backend_solid_debug_surface(void)
+{
+    return g_solid_debug_surface;
 }
 
 static bool command_device(const HleCmdDevice *c)
@@ -1247,6 +1253,7 @@ static bool command_draw_vsh(const HleCmdDraw *draw)
     vsh_apply_raster_state();
 
     if (solid_debug) {
+        if (!g_solid_debug_surface) g_solid_debug_surface = g_bound_rt;
         GLint fbo = 0, viewport[4] = {0}, scissor_box[4] = {0}, depth_func = 0;
         GLboolean color_mask[4] = {GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE};
         const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
