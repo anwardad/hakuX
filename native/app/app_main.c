@@ -570,18 +570,28 @@ EXPORT int SDL_main(int argc, char *argv[])
     make_hdd(hdd);
     nc_io_set_hdd_root(hdd);
     char renderer[PROP_VALUE_MAX] = "";
-    /* The app's persistent setting is passed as renderer=gles|vulkan. A
-     * non-empty debug property deliberately remains an override for testing. */
+    /* An explicit app setting always wins, including Vulkan (the empty
+     * renderer string). This prevents a stale debug.hakux.renderer property
+     * from silently forcing GLES after the user selects Vulkan in Settings. */
+    bool renderer_arg = false;
     for (int i = 3; i < argc; i++) {
         if (!strncmp(argv[i], "renderer=", 9)) {
+            renderer_arg = true;
             snprintf(renderer, sizeof(renderer), "%s",
                      !strcmp(argv[i] + 9, "gles") ? "gles-game" : "");
         }
     }
-    char debug_renderer[PROP_VALUE_MAX] = "";
-    if (hle_prop_get("debug.hakux.renderer", debug_renderer) > 0 && debug_renderer[0]) {
-        snprintf(renderer, sizeof(renderer), "%s", debug_renderer);
+    /* Keep the property as a fallback for older launchers that don't pass
+     * renderer=. The Settings selection takes precedence when present. */
+    if (!renderer_arg) {
+        char debug_renderer[PROP_VALUE_MAX] = "";
+        if (hle_prop_get("debug.hakux.renderer", debug_renderer) > 0 && debug_renderer[0]) {
+            snprintf(renderer, sizeof(renderer), "%s", debug_renderer);
+        }
     }
+    nc_log("hakuX-app", "renderer: %s",
+           !strcmp(renderer, "gles-game") ? "OpenGL ES (experimental)" :
+           !strcmp(renderer, "gles-smoke") ? "OpenGL ES smoke test" : "Vulkan");
     const bool gles_smoke = !strcmp(renderer, "gles-smoke");
     const bool gles_game = !strcmp(renderer, "gles-game");
     const bool gles_mode = gles_smoke || gles_game;
