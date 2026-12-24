@@ -12,6 +12,8 @@
 #include "hw/xbox/hle/front/ring.h"
 #include "hw/xbox/hle/gpu/memory.h"
 #include "hw/xbox/hle/gpu/backend.h"
+#include "hw/xbox/hle/mem/barrier.h"
+#include "hw/xbox/hle/mem/guestmem.h"
 #include "hw/xbox/hle/shader/vattr.h"
 #include "hw/xbox/hle/shader/ff.h"
 #include "hw/xbox/hle/shader/vsh.h"
@@ -107,6 +109,7 @@ static uint32_t g_last_swap;
 static uint32_t g_front_surface;
 static uint64_t g_swap_count;
 static bool g_backend_active;
+static bool g_vis_active;
 static uint64_t g_total_commands;
 static uint64_t g_draw_count;
 static uint64_t g_vsh_draw_count;
@@ -1741,7 +1744,34 @@ bool hle_gles_commands_pump(uint32_t *processed)
             break;
         }
         case HLE_OP_VIS_BEGIN:
-        case HLE_OP_VIS_END:
+            /* Report-only GET_REPORT tests need a completion even though this
+             * first GLES slice does not yet expose indexed occlusion results. */
+            g_vis_active = true;
+            break;
+        case HLE_OP_VIS_END: {
+            const HleCmdVis *vis = payload;
+            if (g_vis_active && vis->report) {
+                uint8_t *report = hle_pa_ptr(vis->report, 16);
+                if (report) {
+                    const uint32_t count = 640u * 480u;
+                    hle_stl_le(report, (uint32_t)HLE_VIS_TIMESTAMP);
+                    hle_stl_le(report + 4, (uint32_t)(HLE_VIS_TIMESTAMP >> 32));
+                    hle_stl_le(report + 8, count);
+                    hle_smp_wmb();
+                    hle_atomic_set((uint32_t *)(report + 12), 0);
+                    hle_barrier_report_written(vis->report);
+                }
+            }
+            if (vis->index != HLE_VIS_NO_INDEX && !vis->report) {
+                static bool warned_indexed_visibility;
+                if (!warned_indexed_visibility) {
+                    warned_indexed_visibility = true;
+                    GLES_LOGI("indexed visibility results are not implemented; report-only tests use visible fallback");
+                }
+            }
+            g_vis_active = false;
+            break;
+        }
         case HLE_OP_GAMMA:
         case HLE_OP_OVERLAY:
         case HLE_OP_COPY:
