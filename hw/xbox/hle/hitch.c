@@ -408,6 +408,25 @@ static void hang_snapshot(void)
     }
 }
 
+/* Dump bytes at the sampled guest PCs, not only the live vCPU frame.
+ * The latter can be between runs (or halted) when the watchdog reads it. */
+static void hang_sampled_code(const Eip *e)
+{
+    uint32_t pcs[3], counts[3];
+    eip_top3(e, pcs, counts);
+    for (unsigned i = 0; i < 3; i++) {
+        uint32_t pc = pcs[i];
+        if (!pc || is_host(pc) || pc < 16 || pc >= 0x80000000u) {
+            continue;
+        }
+        uint8_t code[48] = { 0 };
+        char hx[sizeof(code) * 2 + 1];
+        hle_va_rw(pc - 16, code, sizeof(code), false);
+        hexs(hx, sizeof(hx), code, sizeof(code));
+        hle_log(TAG, "hang sampled code @%08x (%u samples): %s", pc, counts[i], hx);
+    }
+}
+
 static void sample(Eip *e)
 {
     HleCpu *cpu = hle_host_cpu();
@@ -447,6 +466,7 @@ static void sample(Eip *e)
 static void *wd_thread(void *opaque)
 {
     bool sampling = false, paused = false;
+    int64_t last_pc_dump_us = 0;
     for (;;) {
         g_usleep(paused ? 100000 : sampling ? TICK_SMP_US : TICK_IDLE_US);  /* paused: a look now and then */
         hle_mutex_lock(&g_h.mx);
@@ -479,6 +499,13 @@ static void *wd_thread(void *opaque)
                 uint32_t act = __atomic_load_n(&rt->act, __ATOMIC_ACQUIRE);
                 if (first) {
                     hang_snapshot();
+                }
+                /* Every three seconds, capture the hottest sampled guest
+                 * instruction addresses. This remains useful after the vCPU
+                 * leaves its first (often idle) state and enters a title loop. */
+                if (first || now_us - last_pc_dump_us >= 3000000) {
+                    hang_sampled_code(&g_h.eip);
+                    last_pc_dump_us = now_us;
                 }
                 hle_log(TAG, "HANG %s %.2f s since frame %llu: %s | render %s for %.0f ms | %s",
                         first ? "started" : "ongoing", el / 1000.0,
