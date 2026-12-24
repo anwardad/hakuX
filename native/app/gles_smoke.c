@@ -413,38 +413,8 @@ static void probe_game_surface(uint32_t surface, GLuint texture)
                surface, texture, sw, sh, nonblack, (uint32_t)pixels, max_rgb,
                rgba[center], rgba[center + 1], rgba[center + 2], rgba[center + 3]);
 
-        /* Verify this exact surface texture can be written and read back,
-         * independently of the Xbox vertex shader and command geometry. */
-        GLboolean old_scissor = GL_FALSE, old_color_mask[4] = {
-            GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE
-        };
-        GLint old_scissor_box[4] = {0};
-        glGetBooleanv(GL_SCISSOR_TEST, &old_scissor);
-        glGetBooleanv(GL_COLOR_WRITEMASK, old_color_mask);
-        glGetIntegerv(GL_SCISSOR_BOX, old_scissor_box);
-        glDisable(GL_SCISSOR_TEST);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        const GLfloat probe_color[4] = {1.0f, 0.0f, 1.0f, 1.0f};
-        glClearBufferfv(GL_COLOR, 0, probe_color);
-        uint8_t probe_pixel[4] = {0};
-        glReadPixels((GLint)(sw / 2), (GLint)(sh / 2), 1, 1,
-                     GL_RGBA, GL_UNSIGNED_BYTE, probe_pixel);
-        const GLenum write_error = glGetError();
-        glColorMask(old_color_mask[0], old_color_mask[1],
-                    old_color_mask[2], old_color_mask[3]);
-        glScissor(old_scissor_box[0], old_scissor_box[1],
-                  old_scissor_box[2], old_scissor_box[3]);
-        if (old_scissor) glEnable(GL_SCISSOR_TEST);
-        else glDisable(GL_SCISSOR_TEST);
-        if (write_error == GL_NO_ERROR) {
-            nc_log("hakuX-app",
-                   "GLES source probe write-test: surface=%u center=%u,%u,%u,%u expected=255,0,255,255",
-                   surface, probe_pixel[0], probe_pixel[1], probe_pixel[2], probe_pixel[3]);
-        } else {
-            nc_log("hakuX-app",
-                   "GLES source probe write-test: surface=%u GL error 0x%04x",
-                   surface, write_error);
-        }
+        /* This is a read-only probe. Do not clear or otherwise modify the
+         * live Xbox render target: it may be the currently displayed frame. */
     } else {
         nc_log("hakuX-app", "GLES source probe: surface=%u readback GL error 0x%04x",
                surface, error);
