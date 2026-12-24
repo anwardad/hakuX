@@ -1750,7 +1750,12 @@ bool hle_gles_commands_pump(uint32_t *processed)
             break;
         case HLE_OP_VIS_END: {
             const HleCmdVis *vis = payload;
+            /* The Vulkan backend publishes reports only after the submission
+             * containing the visibility test has completed. GLES queues draws
+             * asynchronously too, so drain them before publishing the guest
+             * report or the guest ISR can observe completion ahead of rendering. */
             if (g_vis_active && vis->report) {
+                glFinish();
                 uint8_t *report = hle_pa_ptr(vis->report, 16);
                 if (report) {
                     const uint32_t count = 640u * 480u;
